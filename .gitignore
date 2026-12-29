@@ -1,0 +1,20 @@
+# Local builds
+**/bin/
+**/obj/
+/dist/
+.vs/
+*.user
+*.suo
+
+# Device pairing, runtime settings and OBS backups
+.spb-secret.txt
+spb-secret.txt
+config.json
+*.log
+*.bak*
+.env
+.env.*
+*.pfx
+*.key
+*.exe
+*.zip

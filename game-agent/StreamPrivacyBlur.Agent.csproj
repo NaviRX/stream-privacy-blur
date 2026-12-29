@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>StreamPrivacyBlur-Setup</AssemblyName>
+    <RootNamespace>StreamPrivacyBlur.Agent</RootNamespace>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <Version>2.2.0</Version>
+    <Product>Stream Privacy Blur</Product>
+    <Description>1PC/2PC OBS GPU Gaussian Blur for Browser, Messengers, Notifications, Studio &amp; Payment Privacy</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\obs-lua\stream_privacy_blur.lua" LogicalName="StreamPrivacyBlur.obs_lua.stream_privacy_blur.lua" />
+    <EmbeddedResource Include="..\edge-extension\manifest.json" LogicalName="StreamPrivacyBlur.edge_extension.manifest.json" />
+    <EmbeddedResource Include="..\edge-extension\background.js" LogicalName="StreamPrivacyBlur.edge_extension.background.js" />
+    <EmbeddedResource Include="..\edge-extension\content.js" LogicalName="StreamPrivacyBlur.edge_extension.content.js" />
+    <EmbeddedResource Include="..\edge-extension\popup.html" LogicalName="StreamPrivacyBlur.edge_extension.popup.html" />
+    <EmbeddedResource Include="..\edge-extension\popup.js" LogicalName="StreamPrivacyBlur.edge_extension.popup.js" />
+    <EmbeddedResource Include="..\README.md" LogicalName="StreamPrivacyBlur.README.md" />
+  </ItemGroup>
+</Project>

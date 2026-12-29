@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "Stream Privacy Blur Helper",
+  "version": "2.2.0",
+  "description": "내 화면은 원본 그대로 유지하면서 OBS(원컴/투컴) 방송 화면에만 검색기록·방송 대시보드·웹 메일·결제/개인정보 폼을 실시간 GPU 블러 처리합니다.",
+  "permissions": [
+    "tabs",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:19848/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Stream Privacy Blur"
+  }
+}

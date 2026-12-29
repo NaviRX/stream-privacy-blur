@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    body {
+      width: 310px;
+      margin: 0;
+      padding: 14px;
+      font-family: "Segoe UI", "Malgun Gothic", sans-serif;
+      background: #141820;
+      color: #e8edf5;
+      font-size: 13px;
+    }
+    h1 {
+      font-size: 14px;
+      margin: 0 0 10px 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .ok { background: #164e35; color: #6ee7b7; }
+    .err { background: #5a1e26; color: #fda4af; }
+    .card {
+      background: #1d2330;
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 0;
+    }
+    .meta {
+      font-size: 11px;
+      color: #9aa7bd;
+      line-height: 1.5;
+    }
+    input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: #38bdf8;
+      cursor: pointer;
+    }
+    .btn-master {
+      width: 100%;
+      padding: 9px 10px;
+      border: none;
+      border-radius: 7px;
+      font-weight: 700;
+      font-size: 13px;
+      color: #ffffff;
+      cursor: pointer;
+      margin-bottom: 10px;
+    }
+    .btn-master.on { background: #16a34a; }
+    .btn-master.off { background: #64748b; }
+    .site-btns {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .btn-sm {
+      padding: 7px 6px;
+      border: none;
+      border-radius: 6px;
+      background: #2563eb;
+      color: #ffffff;
+      font-weight: 600;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .btn-sm.warn { background: #d97706; }
+    .btn-sm.active { background: #dc2626; }
+    .btn-sm.excl-active { background: #0d9488; }
+    .btn-sm:disabled {
+      background: #334155;
+      color: #94a3b8;
+      cursor: default;
+    }
+    .site-label {
+      font-size: 11px;
+      color: #cbd5e1;
+      margin-bottom: 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  </style>
+</head>
+<body>
+  <h1>
+    <span>Stream Privacy Blur v2.2</span>
+    <span id="statusBadge" class="badge err">확인 중</span>
+  </h1>
+
+  <button id="btnMaster" class="btn-master off" disabled>연결 확인 중...</button>
+
+  <div class="card meta" id="agentInfo">
+    에이전트 연결 확인 중...
+  </div>
+
+  <div class="card">
+    <div id="siteHostLabel" class="site-label">현재 사이트 확인 중...</div>
+    <div class="site-btns">
+      <button id="btnAlwaysBlur" class="btn-sm" disabled>항상 블러 추가</button>
+      <button id="btnExcludeSite" class="btn-sm warn" disabled>이 사이트 제외</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <label class="row"><span>YouTube 검색기록 블러</span><input type="checkbox" id="youtube" /></label>
+    <label class="row"><span>Naver 검색기록 블러</span><input type="checkbox" id="naver" /></label>
+    <label class="row"><span>Google 검색기록 블러</span><input type="checkbox" id="google" /></label>
+    <label class="row"><span>방송 스튜디오 (치지직·SOOP·YT)</span><input type="checkbox" id="studioDashboard" /></label>
+    <label class="row"><span>웹 메일 (Gmail·네이버·다음)</span><input type="checkbox" id="webMail" /></label>
+    <label class="row"><span>결제·배송지·개인정보 폼</span><input type="checkbox" id="paymentPrivacy" /></label>
+    <label class="row"><span>브라우저 민감 페이지</span><input type="checkbox" id="sensitivePages" /></label>
+  </div>
+
+  <div class="meta">
+    ※ 앱/창 제외·시작 자동실행·트레이 설정은 작업표시줄 트레이 아이콘에서 관리합니다.
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
