@@ -19,7 +19,7 @@ public sealed class UpdateCheckResult
 
 public static class AutoUpdater
 {
-    public const string CurrentVersion = "2.3.0";
+    public const string CurrentVersion = "2.3.1";
 
     private static readonly HttpClient Http = CreateClient();
 

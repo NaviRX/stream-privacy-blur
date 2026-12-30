@@ -100,6 +100,8 @@ public sealed class SetupWizardForm : Form
     private readonly CheckBox _chkAutoStart;
     private readonly CheckBox _chkStartToTray;
     private readonly CheckBox _chkOnlyWhenLive;
+    private readonly CheckBox _chkSinglePcSyncShift;
+    private readonly NumericUpDown _numSinglePcShiftMs;
     private readonly CheckBox _chkFirewall;
 
     private readonly TextBox _txtLog;
@@ -222,12 +224,24 @@ public sealed class SetupWizardForm : Form
         delayRow.Controls.Add(_numVideoDelay);
         delayRow.Controls.Add(new Label { Text = "(원컴 0ms · 투컴 캡처카드 45ms / OBS 렌더링 지연은 필터가 자동 감지!)", AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(4, 5, 0, 0) });
 
+        var singleSyncRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        _chkSinglePcSyncShift = new CheckBox
+        {
+            Text = "원컴 0프레임 보호: 영상(렌더링 지연) + 모든 오디오 싱크를 기존 값에서 동일하게 +",
+            Checked = true,
+            AutoSize = true,
+            Padding = new Padding(0, 3, 0, 0)
+        };
+        _numSinglePcShiftMs = new NumericUpDown { Minimum = 40, Maximum = 250, Value = 80, Increment = 10, Width = 58 };
+        var lblSyncTail = new Label { Text = "ms 같이 밀기 (권장 · 제거 시 자동 원복)", AutoSize = true, ForeColor = Color.FromArgb(25, 95, 165), Padding = new Padding(2, 5, 0, 0) };
+        singleSyncRow.Controls.AddRange(new Control[] { _chkSinglePcSyncShift, _numSinglePcShiftMs, lblSyncTail });
+
         _chkOnlyWhenLive = new CheckBox { Text = "방송(또는 녹화) 중일 때만 자동 블러 켜기 (비방 시 자동 꺼짐)", Checked = true, AutoSize = true };
         _chkAutoStart = new CheckBox { Text = "Windows 시작 시 자동 실행 (로그인 시 자동 기동)", Checked = true, AutoSize = true };
         _chkStartToTray = new CheckBox { Text = "시작 시 트레이 아이콘으로 조용히 실행 (창 숨김)", Checked = true, AutoSize = true };
         _chkFirewall = new CheckBox { Text = "송출 PC 방화벽에 게임 PC IP 전용 UDP 인바운드 규칙 자동 추가 (관리자 권한 1회 요청)", Checked = true, AutoSize = true };
 
-        optFlow.Controls.AddRange(new Control[] { delayRow, _chkOnlyWhenLive, _chkAutoStart, _chkStartToTray, _chkFirewall });
+        optFlow.Controls.AddRange(new Control[] { delayRow, singleSyncRow, _chkOnlyWhenLive, _chkAutoStart, _chkStartToTray, _chkFirewall });
         _grpTiming.Controls.Add(optFlow);
         root.Controls.Add(_grpTiming, 0, 4);
 
@@ -265,6 +279,7 @@ public sealed class SetupWizardForm : Form
         _rb1Pc.CheckedChanged += (_, _) => UpdateModeUi();
         _rb2PcGame.CheckedChanged += (_, _) => UpdateModeUi();
         _rb2PcStream.CheckedChanged += (_, _) => UpdateModeUi();
+        _chkSinglePcSyncShift.CheckedChanged += (_, _) => _numSinglePcShiftMs.Enabled = _rb1Pc.Checked && _chkSinglePcSyncShift.Checked;
         _cmbScene.SelectedIndexChanged += (_, _) => PopulateSources();
         _cmbSource.SelectedIndexChanged += (_, _) => UpdateDelaySuggestionFromSource();
         _btnGenToken.Click += (_, _) => _txtToken.Text = AgentConfig.GenerateToken();
@@ -344,6 +359,8 @@ public sealed class SetupWizardForm : Form
             _grpObs.Enabled = true;
             _chkAutoStart.Enabled = true;
             _chkStartToTray.Enabled = true;
+            _chkSinglePcSyncShift.Enabled = true;
+            _numSinglePcShiftMs.Enabled = _chkSinglePcSyncShift.Checked;
             _chkFirewall.Enabled = false;
             _chkFirewall.Checked = false;
             _numVideoDelay.Enabled = true;
@@ -358,6 +375,8 @@ public sealed class SetupWizardForm : Form
             _grpObs.Enabled = false;
             _chkAutoStart.Enabled = true;
             _chkStartToTray.Enabled = true;
+            _chkSinglePcSyncShift.Enabled = false;
+            _numSinglePcShiftMs.Enabled = false;
             _chkFirewall.Enabled = false;
             _chkFirewall.Checked = false;
             _numVideoDelay.Enabled = true;
@@ -372,6 +391,8 @@ public sealed class SetupWizardForm : Form
             _chkAutoStart.Enabled = false;
             _chkAutoStart.Checked = false;
             _chkStartToTray.Enabled = false;
+            _chkSinglePcSyncShift.Enabled = false;
+            _numSinglePcShiftMs.Enabled = false;
             _chkFirewall.Enabled = true;
             _chkFirewall.Checked = true;
             _numVideoDelay.Enabled = false;
@@ -475,7 +496,8 @@ public sealed class SetupWizardForm : Form
 
                 if (_chkPatchObs.Checked && _cmbScene.SelectedItem is ObsSceneInfo scene && _cmbSource.SelectedItem is ObsVideoSourceInfo src)
                 {
-                    var (ok, msg, bak) = ObsScenePatcher.PatchSceneCollection(scene.FilePath, src.Name, luaPath, port);
+                    int singlePcDeltaMs = (_rb1Pc.Checked && _chkSinglePcSyncShift.Checked) ? (int)_numSinglePcShiftMs.Value : 0;
+                    var (ok, msg, bak) = ObsScenePatcher.PatchSceneCollection(scene.FilePath, src.Name, luaPath, port, singlePcDeltaMs);
                     AppendLog(ok ? $"OBS 자동 패치 성공: {msg}" : $"OBS 자동 패치 실패: {msg}");
                     if (!string.IsNullOrEmpty(bak))
                         AppendLog($"원본 OBS 씬 백업 경로: {bak}");

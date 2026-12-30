@@ -864,6 +864,8 @@ internal static class SelfTests
             File.WriteAllText(Path.Combine(tmpDir, "obs", "user.ini"), "SceneCollectionFile=test_scene.json\n");
             string sampleScene = """
             {
+              "DesktopAudioDevice1": { "name": "데스크톱 오디오", "id": "wasapi_output_capture", "sync": 50000000 },
+              "AuxAudioDevice1": { "name": "마이크/보조", "id": "wasapi_input_capture", "sync": -20000000 },
               "modules": { "scripts-tool": [] },
               "sources": [
                 {
@@ -872,8 +874,16 @@ internal static class SelfTests
                   "filters": []
                 },
                 {
+                  "name": "SceneMic",
+                  "id": "wasapi_input_capture",
+                  "mixers": 255,
+                  "sync": 10000000
+                },
+                {
                   "name": "CaptureCard4K",
                   "id": "dshow_input",
+                  "mixers": 197,
+                  "sync": 133000000,
                   "filters": [
                     { "name": "렌더링 지연", "id": "gpu_delay", "enabled": true, "settings": { "delay_ms": 185 } }
                   ]
@@ -881,10 +891,11 @@ internal static class SelfTests
               ]
             }
             """;
-            string scenePath = Path.Combine(tmpDir, "obs", "basic", "scenes", "test_scene.json");
+            string obsTmpRoot = Path.Combine(tmpDir, "obs");
+            string scenePath = Path.Combine(obsTmpRoot, "basic", "scenes", "test_scene.json");
             File.WriteAllText(scenePath, sampleScene);
 
-            var scenes = ObsScenePatcher.DiscoverSceneCollections(Path.Combine(tmpDir, "obs"));
+            var scenes = ObsScenePatcher.DiscoverSceneCollections(obsTmpRoot);
             if (scenes.Count != 1 || !scenes[0].IsActiveCollection || scenes[0].VideoSources.Count != 2)
                 return Fail("OBS scene discovery failed");
             var cap4k = scenes[0].VideoSources.First(s => s.Name == "CaptureCard4K");
@@ -893,28 +904,60 @@ internal static class SelfTests
 
             // Extract embedded assets (Lua + browser extension + icons + geo_spoof)
             EmbeddedAssets.ExtractExtension(Path.Combine(tmpDir, "install"));
-            string luaOut = EmbeddedAssets.ExtractObsLuaScript(Path.Combine(tmpDir, "obs", "scripts", "stream-privacy-blur"), "testtoken123");
+            string luaOut = EmbeddedAssets.ExtractObsLuaScript(Path.Combine(obsTmpRoot, "scripts", "stream-privacy-blur"), "testtoken123");
             if (!File.Exists(luaOut) ||
                 !File.Exists(Path.Combine(tmpDir, "install", "edge-extension", "manifest.json")) ||
                 !File.Exists(Path.Combine(tmpDir, "install", "edge-extension", "geo_spoof.js")) ||
                 !File.Exists(Path.Combine(tmpDir, "install", "edge-extension", "icons", "icon128.png")))
                 return Fail("Embedded asset extraction failed");
 
-            // Patch scene (source without gpu_delay)
-            var (ok, msg, bak) = ObsScenePatcher.PatchSceneCollection(scenePath, "DisplayCapture", luaOut, 19847);
+            // Patch 1PC scene with +80ms Render Delay + Audio Sync delta
+            var (ok, msg, bak) = ObsScenePatcher.PatchSceneCollection(scenePath, "DisplayCapture", luaOut, 19847, singlePcSyncDeltaMs: 80, obsRootOverride: obsTmpRoot);
             if (!ok || !File.Exists(bak))
-                return Fail("OBS scene patch failed: " + msg);
+                return Fail("OBS 1PC scene patch failed: " + msg);
 
-            var afterPatch = ObsScenePatcher.DiscoverSceneCollections(Path.Combine(tmpDir, "obs"));
-            if (!afterPatch[0].VideoSources.First(s => s.Name == "DisplayCapture").AlreadyHasSpbFilter)
-                return Fail("Patched filter not detected on DisplayCapture");
+            using (var doc1 = System.Text.Json.JsonDocument.Parse(File.ReadAllText(scenePath)))
+            {
+                if (doc1.RootElement.GetProperty("DesktopAudioDevice1").GetProperty("sync").GetInt64() != 130_000_000L)
+                    return Fail("1PC +80ms global DesktopAudioDevice1 sync delta mismatch");
+                if (doc1.RootElement.GetProperty("AuxAudioDevice1").GetProperty("sync").GetInt64() != 60_000_000L)
+                    return Fail("1PC +80ms global AuxAudioDevice1 sync delta mismatch");
+                var mic1 = doc1.RootElement.GetProperty("sources").EnumerateArray().First(e => e.GetProperty("name").GetString() == "SceneMic");
+                if (mic1.GetProperty("sync").GetInt64() != 90_000_000L)
+                    return Fail("1PC +80ms scene audio sync delta mismatch");
+                var disp1 = doc1.RootElement.GetProperty("sources").EnumerateArray().First(e => e.GetProperty("name").GetString() == "DisplayCapture");
+                var fIds = disp1.GetProperty("filters").EnumerateArray().Select(f => f.GetProperty("id").GetString()).ToArray();
+                if (fIds.Length != 2 || fIds[0] != "gpu_delay" || fIds[1] != "stream_privacy_blur_filter")
+                    return Fail("1PC filter order should be gpu_delay -> stream_privacy_blur_filter");
+            }
 
-            // Remove via uninstaller routine
-            int removed = ObsScenePatcher.RemoveFromAllScenes(Path.Combine(tmpDir, "obs"));
+            // Re-run patch with +100ms -> must NOT double-shift (50+100=150ms, -20+100=80ms, 10+100=110ms)
+            var (ok2, msg2, _) = ObsScenePatcher.PatchSceneCollection(scenePath, "DisplayCapture", luaOut, 19847, singlePcSyncDeltaMs: 100, obsRootOverride: obsTmpRoot);
+            if (!ok2) return Fail("OBS 1PC re-patch failed: " + msg2);
+            using (var doc2 = System.Text.Json.JsonDocument.Parse(File.ReadAllText(scenePath)))
+            {
+                if (doc2.RootElement.GetProperty("DesktopAudioDevice1").GetProperty("sync").GetInt64() != 150_000_000L)
+                    return Fail("Re-patch caused double audio sync shift!");
+                if (doc2.RootElement.GetProperty("AuxAudioDevice1").GetProperty("sync").GetInt64() != 80_000_000L)
+                    return Fail("Re-patch AuxAudioDevice1 sync mismatch");
+            }
+
+            // Remove via uninstaller routine -> must revert audio sync back to exact original values!
+            int removed = ObsScenePatcher.RemoveFromAllScenes(obsTmpRoot);
             if (removed != 1) return Fail("Uninstall scene cleanup failed");
-            var afterRemove = ObsScenePatcher.DiscoverSceneCollections(Path.Combine(tmpDir, "obs"));
-            if (afterRemove[0].VideoSources.First(s => s.Name == "DisplayCapture").AlreadyHasSpbFilter)
-                return Fail("Filter still present after uninstall cleanup");
+            using (var doc3 = System.Text.Json.JsonDocument.Parse(File.ReadAllText(scenePath)))
+            {
+                if (doc3.RootElement.GetProperty("DesktopAudioDevice1").GetProperty("sync").GetInt64() != 50_000_000L)
+                    return Fail("Uninstall did not restore original DesktopAudioDevice1 sync!");
+                if (doc3.RootElement.GetProperty("AuxAudioDevice1").GetProperty("sync").GetInt64() != -20_000_000L)
+                    return Fail("Uninstall did not restore original AuxAudioDevice1 sync!");
+                var mic3 = doc3.RootElement.GetProperty("sources").EnumerateArray().First(e => e.GetProperty("name").GetString() == "SceneMic");
+                if (mic3.GetProperty("sync").GetInt64() != 10_000_000L)
+                    return Fail("Uninstall did not restore original SceneMic sync!");
+                var disp3 = doc3.RootElement.GetProperty("sources").EnumerateArray().First(e => e.GetProperty("name").GetString() == "DisplayCapture");
+                if (disp3.GetProperty("filters").GetArrayLength() != 0)
+                    return Fail("Uninstall did not remove SPB delay and blur filters!");
+            }
         }
         finally
         {

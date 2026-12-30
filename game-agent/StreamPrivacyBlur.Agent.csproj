@@ -9,7 +9,7 @@
     <AssemblyName>StreamPrivacyBlur-Setup</AssemblyName>
     <RootNamespace>StreamPrivacyBlur.Agent</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <Version>2.3.0</Version>
+    <Version>2.3.1</Version>
     <Product>Stream Privacy Blur</Product>
     <Description>1PC/2PC OBS GPU Gaussian Blur for Browser, Location, PII, Messengers, Notifications, Studio &amp; Payment Privacy</Description>
   </PropertyGroup>
