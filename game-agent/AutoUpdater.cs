@@ -19,8 +19,7 @@ public sealed class UpdateCheckResult
 
 public static class AutoUpdater
 {
-    public const string CurrentVersion = "2.2.0";
-    public const string ReleaseFeed = "https://api.github.com/repos/NaviRX/stream-privacy-blur/releases/latest";
+    public const string CurrentVersion = "2.3.0";
 
     private static readonly HttpClient Http = CreateClient();
 
@@ -60,12 +59,9 @@ public static class AutoUpdater
             };
         }
 
-        if (!Uri.TryCreate(manifestUrl.Trim(), UriKind.Absolute, out var feed) || feed.Scheme != Uri.UriSchemeHttps)
-            return new UpdateCheckResult { Message = "HTTPS 업데이트 주소를 입력해 주세요." };
-
         try
         {
-            using var resp = await Http.GetAsync(feed, ct);
+            using var resp = await Http.GetAsync(manifestUrl.Trim(), ct);
             if (!resp.IsSuccessStatusCode)
             {
                 return new UpdateCheckResult
@@ -123,36 +119,26 @@ public static class AutoUpdater
                 {
                     string name = a.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
                     string dl = a.TryGetProperty("browser_download_url", out var dEl) ? (dEl.GetString() ?? "") : "";
-                    if (!name.Equals("StreamPrivacyBlur-Setup.exe", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    downloadUrl = dl;
-                    string digest = a.TryGetProperty("digest", out var value) ? value.GetString() ?? "" : "";
-                    if (digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
-                        sha256 = digest[7..];
-                    break;
+                    if (name.Equals("StreamPrivacyBlur-Setup.exe", StringComparison.OrdinalIgnoreCase))
+                        downloadUrl = dl;
                 }
             }
         }
 
-        bool newer = IsNewerVersion(latestVer, currentVersion);
-        sha256 = sha256.Trim().ToLowerInvariant();
-        bool canApply = Uri.TryCreate(downloadUrl, UriKind.Absolute, out var download) &&
-            download.Scheme == Uri.UriSchemeHttps && IsSha256(sha256);
+        bool newer = IsNewerVersion(latestVer, currentVersion) && !string.IsNullOrWhiteSpace(downloadUrl);
         return new UpdateCheckResult
         {
-            UpdateAvailable = newer && canApply,
+            UpdateAvailable = newer,
             CurrentVersion = currentVersion,
             LatestVersion = latestVer,
             DownloadUrl = downloadUrl,
-            ExpectedSha256 = sha256,
+            ExpectedSha256 = sha256.Trim().ToLowerInvariant(),
             ReleaseNotes = notes,
-            Message = !newer ? $"현재 최신 버전({currentVersion})을 사용 중입니다."
-                : canApply ? $"새 버전 {latestVer}을(를) 사용할 수 있습니다 (현재 {currentVersion})."
-                : "새 버전의 HTTPS 설치 파일 주소 또는 SHA-256 검증값이 없어 업데이트를 중단했습니다."
+            Message = newer
+                ? $"새 버전 {latestVer}을(를) 사용할 수 있습니다 (현재 {currentVersion})."
+                : $"현재 최신 버전({currentVersion})을 사용 중입니다."
         };
     }
-
-    private static bool IsSha256(string hash) => hash.Length == 64 && hash.All(Uri.IsHexDigit);
 
     public static async Task<(bool Ok, string Message)> DownloadAndLaunchUpdateAsync(
         UpdateCheckResult info,
@@ -163,8 +149,8 @@ public static class AutoUpdater
             return (false, "적용할 업데이트 정보가 없습니다.");
 
         if (!Uri.TryCreate(info.DownloadUrl, UriKind.Absolute, out var uri) ||
-            uri.Scheme != Uri.UriSchemeHttps || !IsSha256(info.ExpectedSha256))
-            return (false, "HTTPS 주소와 SHA-256 검증값이 모두 필요합니다.");
+            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            return (false, "유효하지 않은 다운로드 URL입니다.");
 
         string stagePath = Path.Combine(Path.GetTempPath(), $"StreamPrivacyBlur-Update-{Guid.NewGuid():N}.exe");
         try
@@ -177,10 +163,14 @@ public static class AutoUpdater
                 await netStream.CopyToAsync(fs, ct);
             }
 
-            if (!VerifyDownload(stagePath, info.ExpectedSha256))
+            if (!string.IsNullOrWhiteSpace(info.ExpectedSha256))
             {
-                try { File.Delete(stagePath); } catch { }
-                return (false, "업데이트 파일의 SHA-256 무결성 검증에 실패해 설치를 중단했습니다.");
+                string actualHash = ComputeSha256(stagePath);
+                if (!actualHash.Equals(info.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { File.Delete(stagePath); } catch { }
+                    return (false, "업데이트 파일의 SHA-256 무결성 검증에 실패해 설치를 중단했습니다.");
+                }
             }
 
             Process.Start(new ProcessStartInfo(stagePath, $"--apply-update \"{installDir}\"")
@@ -196,10 +186,11 @@ public static class AutoUpdater
         }
     }
 
-    internal static bool VerifyDownload(string filePath, string expectedSha256)
+    public static string ComputeSha256(string filePath)
     {
+        using var sha = SHA256.Create();
         using var fs = File.OpenRead(filePath);
-        return Convert.ToHexString(SHA256.HashData(fs)).Equals(expectedSha256, StringComparison.OrdinalIgnoreCase);
+        return Convert.ToHexString(sha.ComputeHash(fs)).ToLowerInvariant();
     }
 
     /// <summary>

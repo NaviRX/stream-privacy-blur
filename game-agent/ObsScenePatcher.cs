@@ -272,12 +272,17 @@ public static class ObsScenePatcher
             {
                 ["prev_ver"] = 536936450,
                 ["name"] = "Stream Privacy Blur",
-                ["uuid"] = Guid.NewGuid().ToString(),
+                ["uuid"] = "5b8c9d4e-7a1f-4c2e-9f31-8b4e2a198470",
                 ["id"] = "stream_privacy_blur_filter",
                 ["versioned_id"] = "stream_privacy_blur_filter",
                 ["settings"] = new JsonObject
                 {
                     ["udp_port"] = udpPort,
+                    ["only_when_live"] = true,
+                    ["include_recording"] = true,
+                    ["auto_sync_gpu_delay"] = true,
+                    ["lead_safety_ms"] = 35,
+                    ["trail_safety_ms"] = 60,
                     ["blur_radius"] = 36.0,
                     ["corner_radius"] = 16.0,
                     ["frost_tint"] = 0.14,

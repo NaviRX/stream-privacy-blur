@@ -4,17 +4,17 @@
   <meta charset="UTF-8" />
   <style>
     body {
-      width: 310px;
+      width: 325px;
       margin: 0;
-      padding: 14px;
+      padding: 13px;
       font-family: "Segoe UI", "Malgun Gothic", sans-serif;
       background: #141820;
       color: #e8edf5;
-      font-size: 13px;
+      font-size: 12.5px;
     }
     h1 {
       font-size: 14px;
-      margin: 0 0 10px 0;
+      margin: 0 0 9px 0;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -26,29 +26,41 @@
       font-weight: 600;
     }
     .ok { background: #164e35; color: #6ee7b7; }
+    .solo { background: #1e3a5f; color: #93c5fd; }
     .err { background: #5a1e26; color: #fda4af; }
     .card {
       background: #1d2330;
       border-radius: 8px;
-      padding: 10px 12px;
-      margin-bottom: 10px;
+      padding: 9px 11px;
+      margin-bottom: 9px;
     }
     .row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 4px 0;
+      padding: 3.5px 0;
     }
     .meta {
       font-size: 11px;
       color: #9aa7bd;
-      line-height: 1.5;
+      line-height: 1.45;
     }
     input[type="checkbox"] {
-      width: 16px;
-      height: 16px;
+      width: 15px;
+      height: 15px;
       accent-color: #38bdf8;
       cursor: pointer;
+    }
+    input[type="text"] {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px 8px;
+      border-radius: 5px;
+      border: 1px solid #334155;
+      background: #0f172a;
+      color: #f1f5f9;
+      font-size: 12px;
+      margin-top: 5px;
     }
     .btn-master {
       width: 100%;
@@ -59,7 +71,7 @@
       font-size: 13px;
       color: #ffffff;
       cursor: pointer;
-      margin-bottom: 10px;
+      margin-bottom: 9px;
     }
     .btn-master.on { background: #16a34a; }
     .btn-master.off { background: #64748b; }
@@ -69,7 +81,7 @@
       gap: 6px;
     }
     .btn-sm {
-      padding: 7px 6px;
+      padding: 6px 6px;
       border: none;
       border-radius: 6px;
       background: #2563eb;
@@ -98,14 +110,14 @@
 </head>
 <body>
   <h1>
-    <span>Stream Privacy Blur v2.2</span>
-    <span id="statusBadge" class="badge err">확인 중</span>
+    <span>Stream Privacy Blur v2.3</span>
+    <span id="statusBadge" class="badge solo">확인 중</span>
   </h1>
 
-  <button id="btnMaster" class="btn-master off" disabled>연결 확인 중...</button>
+  <button id="btnMaster" class="btn-master on">● 자동 블러 켜짐 (클릭하여 끄기)</button>
 
   <div class="card meta" id="agentInfo">
-    에이전트 연결 확인 중...
+    연결 상태 확인 중...
   </div>
 
   <div class="card">
@@ -117,17 +129,24 @@
   </div>
 
   <div class="card">
-    <label class="row"><span>YouTube 검색기록 블러</span><input type="checkbox" id="youtube" /></label>
-    <label class="row"><span>Naver 검색기록 블러</span><input type="checkbox" id="naver" /></label>
-    <label class="row"><span>Google 검색기록 블러</span><input type="checkbox" id="google" /></label>
-    <label class="row"><span>방송 스튜디오 (치지직·SOOP·YT)</span><input type="checkbox" id="studioDashboard" /></label>
-    <label class="row"><span>웹 메일 (Gmail·네이버·다음)</span><input type="checkbox" id="webMail" /></label>
-    <label class="row"><span>결제·배송지·개인정보 폼</span><input type="checkbox" id="paymentPrivacy" /></label>
-    <label class="row"><span>브라우저 민감 페이지</span><input type="checkbox" id="sensitivePages" /></label>
+    <label class="row"><span>YouTube · Naver · Google 검색기록</span><input type="checkbox" id="youtube" /></label>
+    <label class="row"><span>위치·지도·날씨 보호 (구글/네이버/카카오맵)</span><input type="checkbox" id="locationPrivacy" /></label>
+    <label class="row"><span>  └ 위치 정보 '독도' 고정 스푸핑</span><input type="checkbox" id="geoSpoofDokdo" /></label>
+    <label class="row"><span>네이버 로그인 · 스마트스토어/쿠팡 배송지</span><input type="checkbox" id="deliveryAndLogin" /></label>
+    <label class="row"><span>IP · 전화번호 · 이메일 · 계좌/카드 자동 블러</span><input type="checkbox" id="piiTextBlur" /></label>
+    <label class="row"><span>방송 스튜디오 (치지직·SOOP·YT·Twitch)</span><input type="checkbox" id="studioDashboard" /></label>
+    <label class="row"><span>웹 메일 · 결제 폼 · 민감 페이지</span><input type="checkbox" id="webMail" /></label>
+    <label class="row"><span>OBS 미연결 시 브라우저 단독 블러 모드</span><input type="checkbox" id="standaloneFallback" /></label>
+  </div>
+
+  <div class="card">
+    <div style="font-weight:600; font-size:12px;">사용자 보호 키워드 (쉼표로 구분)</div>
+    <div class="meta">실명·동네·단골가게 등을 넣으면 화면과 탭 제목에서 자동 보호됩니다.</div>
+    <input type="text" id="txtKeywords" placeholder="예: 홍길동, 역삼동, 강남구" />
   </div>
 
   <div class="meta">
-    ※ 앱/창 제외·시작 자동실행·트레이 설정은 작업표시줄 트레이 아이콘에서 관리합니다.
+    ※ 100% 로컬 처리 · 개인정보 외부 전송 없음
   </div>
 
   <script src="popup.js"></script>

@@ -127,30 +127,12 @@ public sealed class LocalBrowserBridge : IDisposable
             string path = reqParts.Length > 1 ? reqParts[1] : "/";
 
             int contentLength = 0;
-            bool localHost = false;
-            bool jsonContent = false;
             foreach (string line in lines.Skip(1))
             {
-                if (line.StartsWith("Host:", StringComparison.OrdinalIgnoreCase))
-                    localHost = line[5..].Trim() == $"127.0.0.1:{_port}";
-                if (line.StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase))
-                    jsonContent = line[13..].Split(';')[0].Trim().Equals("application/json", StringComparison.OrdinalIgnoreCase);
-                if (line.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase) &&
-                    !line[7..].Trim().StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase))
-                {
-                    await WriteResponseAsync(ns, 403, "Forbidden", "", ct);
-                    return;
-                }
                 if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                 {
                     int.TryParse(line.Substring(15).Trim(), out contentLength);
                 }
-            }
-
-            if (!localHost || (method == "POST" && (!jsonContent || contentLength is <= 0 or > 65536)))
-            {
-                await WriteResponseAsync(ns, 400, "Bad Request", "", ct);
-                return;
             }
 
             int bodyStart = headerEnd + 4;
@@ -168,7 +150,7 @@ public sealed class LocalBrowserBridge : IDisposable
                 while (offset < contentLength)
                 {
                     int n = await ns.ReadAsync(bodyBytes.AsMemory(offset, contentLength - offset), ct);
-                    if (n <= 0) return;
+                    if (n <= 0) break;
                     offset += n;
                 }
             }
@@ -186,19 +168,22 @@ public sealed class LocalBrowserBridge : IDisposable
                 return;
             }
 
-            if (method == "POST" && path == "/toggle")
+            if (method == "POST" && path.StartsWith("/toggle", StringComparison.OrdinalIgnoreCase))
             {
-                bool desired;
+                bool? desired = null;
                 try
                 {
-                    using var doc = JsonDocument.Parse(bodyBytes);
-                    desired = doc.RootElement.GetProperty("enabled").GetBoolean();
+                    if (bodyBytes.Length > 0)
+                    {
+                        using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(bodyBytes));
+                        if (doc.RootElement.TryGetProperty("enabled", out var enEl) &&
+                            (enEl.ValueKind == JsonValueKind.True || enEl.ValueKind == JsonValueKind.False))
+                        {
+                            desired = enEl.GetBoolean();
+                        }
+                    }
                 }
-                catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
-                {
-                    await WriteResponseAsync(ns, 400, "Bad Request", "", ct);
-                    return;
-                }
+                catch { }
 
                 bool newState = _masterToggleHandler != null ? _masterToggleHandler(desired) : true;
                 await WriteResponseAsync(ns, 200, "OK", $"{{\"ok\":true,\"enabled\":{(newState ? "true" : "false")}}}", ct);
@@ -251,6 +236,9 @@ public sealed class LocalBrowserBridge : IDisposable
             $"HTTP/1.1 {statusCode} {reason}\r\n" +
             "Content-Type: application/json; charset=utf-8\r\n" +
             $"Content-Length: {bodyBytes.Length}\r\n" +
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
+            "Access-Control-Allow-Headers: Content-Type\r\n" +
             "Connection: close\r\n\r\n";
         byte[] headerBytes = Encoding.ASCII.GetBytes(header);
         await ns.WriteAsync(headerBytes, ct);

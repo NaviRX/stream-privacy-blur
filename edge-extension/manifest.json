@@ -1,8 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "Stream Privacy Blur Helper",
-  "version": "2.2.0",
-  "description": "내 화면은 원본 그대로 유지하면서 OBS(원컴/투컴) 방송 화면에만 검색기록·방송 대시보드·웹 메일·결제/개인정보 폼을 실시간 GPU 블러 처리합니다.",
+  "name": "Stream Privacy Blur - 스트리머 개인정보 & 검색기록 자동 블러",
+  "short_name": "Stream Privacy Blur",
+  "version": "2.3.0",
+  "description": "OBS 연동 시 내 화면은 원본 그대로 두고 방송 화면만 실시간 GPU 블러! 검색기록·위치(독도 고정)·네이버 로그인/배송지·IP/전화번호/계좌·대시보드·보호 키워드까지 100% 로컬 보호.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
   "permissions": [
     "tabs",
     "storage"
@@ -20,6 +27,17 @@
         "https://*/*"
       ],
       "js": [
+        "geo_spoof.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
         "content.js"
       ],
       "run_at": "document_start"
@@ -27,6 +45,11 @@
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Stream Privacy Blur"
+    "default_title": "Stream Privacy Blur",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
   }
 }

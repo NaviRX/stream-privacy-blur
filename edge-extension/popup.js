@@ -1,4 +1,5 @@
 const DEFAULTS = {
+  enabled: true,
   youtube: true,
   naver: true,
   google: true,
@@ -6,13 +7,23 @@ const DEFAULTS = {
   webMail: true,
   paymentPrivacy: true,
   sensitivePages: true,
+  locationPrivacy: true,
+  geoSpoofDokdo: true,
+  deliveryAndLogin: true,
+  piiTextBlur: true,
+  standaloneFallback: true,
+  protectedKeywords: [],
   customDomains: [],
   excludedDomains: []
 };
 
-const BOOL_KEYS = [
-  "youtube", "naver", "google",
-  "studioDashboard", "webMail", "paymentPrivacy", "sensitivePages"
+const SIMPLE_KEYS = [
+  "locationPrivacy",
+  "geoSpoofDokdo",
+  "deliveryAndLogin",
+  "piiTextBlur",
+  "studioDashboard",
+  "standaloneFallback"
 ];
 
 let agentOnline = false;
@@ -29,8 +40,32 @@ function renderMasterBtn() {
 
 async function init() {
   const settings = await chrome.storage.local.get(DEFAULTS);
+  masterEnabled = settings.enabled !== false;
+  renderMasterBtn();
 
-  for (const k of BOOL_KEYS) {
+  // Search group toggle (YouTube + Naver + Google)
+  const elSearch = document.getElementById("youtube");
+  if (elSearch) {
+    elSearch.checked = settings.youtube !== false || settings.naver !== false || settings.google !== false;
+    elSearch.addEventListener("change", () => {
+      chrome.storage.local.set({ youtube: elSearch.checked, naver: elSearch.checked, google: elSearch.checked });
+    });
+  }
+
+  // Web mail + payment + sensitive pages group toggle
+  const elWebSensitive = document.getElementById("webMail");
+  if (elWebSensitive) {
+    elWebSensitive.checked = settings.webMail !== false;
+    elWebSensitive.addEventListener("change", () => {
+      chrome.storage.local.set({
+        webMail: elWebSensitive.checked,
+        paymentPrivacy: elWebSensitive.checked,
+        sensitivePages: elWebSensitive.checked
+      });
+    });
+  }
+
+  for (const k of SIMPLE_KEYS) {
     const el = document.getElementById(k);
     if (!el) continue;
     el.checked = settings[k] !== false;
@@ -39,23 +74,40 @@ async function init() {
     });
   }
 
-  // The agent also receives tray and hotkey changes. Keep one master switch.
+  // Protected keywords CSV input
+  const txtKw = document.getElementById("txtKeywords");
+  if (txtKw) {
+    txtKw.value = Array.isArray(settings.protectedKeywords) ? settings.protectedKeywords.join(", ") : "";
+    let kwTimer = null;
+    txtKw.addEventListener("input", () => {
+      clearTimeout(kwTimer);
+      kwTimer = setTimeout(() => {
+        const list = txtKw.value.split(",").map((s) => s.trim()).filter((s) => s.length >= 2);
+        chrome.storage.local.set({ protectedKeywords: list });
+      }, 250);
+    });
+  }
+
+  // Master ON/OFF button
   const btnMaster = document.getElementById("btnMaster");
-  btnMaster.disabled = true;
   btnMaster.addEventListener("click", async () => {
-    if (!agentOnline) return;
-    btnMaster.disabled = true;
-    try {
-      await fetch("http://127.0.0.1:19848/toggle", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: !masterEnabled })
-      });
-    } catch {}
+    const next = !masterEnabled;
+    masterEnabled = next;
+    renderMasterBtn();
+    await chrome.storage.local.set({ enabled: next });
+    if (agentOnline) {
+      try {
+        await fetch("http://127.0.0.1:19848/toggle", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: next })
+        });
+      } catch {}
+    }
     await refreshHealth();
   });
 
-  // Current site Always-Blur & Exclude (Whitelist) buttons
+  // Current site Always-Blur & Exclude buttons
   const hostLbl = document.getElementById("siteHostLabel");
   const btnAlways = document.getElementById("btnAlwaysBlur");
   const btnExclude = document.getElementById("btnExcludeSite");
@@ -122,37 +174,32 @@ async function init() {
 async function refreshHealth() {
   const badge = document.getElementById("statusBadge");
   const info = document.getElementById("agentInfo");
-  const btnMaster = document.getElementById("btnMaster");
 
   try {
     const res = await fetch("http://127.0.0.1:19848/health");
     const data = await res.json();
     agentOnline = true;
-    btnMaster.disabled = false;
     if (typeof data.enabled === "boolean") {
       masterEnabled = data.enabled;
       renderMasterBtn();
     }
     const modeLabel = data.mode === "SinglePc" ? "원컴 (1PC)" : "투컴 (2PC)";
-    const timingText = data.timing
-      ? `지연 ${data.timing.videoDelayMs}ms (ON +${data.timing.onsetDelayMs}ms / OFF +${data.timing.releaseDelayMs}ms)`
-      : "";
-    badge.textContent = data.enabled === false ? "꺼짐 (OFF)" : "에이전트 연결됨";
-    badge.className = data.enabled === false ? "badge err" : "badge ok";
-    info.style.whiteSpace = "pre-line";
-    info.textContent = [
-      `모드: ${modeLabel} → ${data.streamTarget}`,
-      `캡처 모니터: ${data.captureMonitor}`,
-      timingText,
-      `현재 상태: ${data.reason} (블러 ${data.activeRectCount}개)`
-    ].filter(Boolean).join("\n");
+    const liveBadge = !data.obsConnected
+      ? "OBS 대기"
+      : (data.obsStreaming ? "LIVE" : (data.obsRecording ? "REC" : "비방 자동꺼짐"));
+    badge.textContent = data.enabled === false ? "꺼짐 (OFF)" : `OBS ${liveBadge}`;
+    badge.className = (data.enabled === false || (data.onlyWhenLive && !data.obsStreaming && !data.obsRecording)) ? "badge solo" : "badge ok";
+    info.innerHTML =
+      `모드: <b>${modeLabel} · ${liveBadge}</b><br/>` +
+      `캡처 모니터: ${data.captureMonitor}<br/>` +
+      `현재 상태: ${data.reason} (블러 ${data.activeRectCount}개)`;
   } catch {
     agentOnline = false;
-    btnMaster.disabled = true;
-    btnMaster.textContent = "에이전트 연결 필요";
-    badge.textContent = "에이전트 오프라인";
-    badge.className = "badge err";
-    info.textContent = "StreamPrivacyBlur 에이전트가 실행 중인지 확인하세요 (127.0.0.1:19848).";
+    badge.textContent = "브라우저 단독 모드";
+    badge.className = "badge solo";
+    info.innerHTML =
+      `PC 에이전트 미연결 → <b>브라우저 단독 보호 모드</b>로 작동 중입니다.<br/>` +
+      `(내 화면은 선명하게 + OBS만 블러하려면 StreamPrivacyBlur-Setup.exe를 함께 실행하세요)`;
   }
 }
 

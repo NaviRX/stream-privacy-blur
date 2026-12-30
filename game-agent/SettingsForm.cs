@@ -77,6 +77,8 @@ public sealed class SettingsForm : Form
     private readonly Label _lblTimingSummary;
     private readonly CheckBox _chkStartWithWindows;
     private readonly CheckBox _chkStartMinimizedToTray;
+    private readonly CheckBox _chkOnlyWhenLive;
+    private readonly CheckBox _chkIncludeRecording;
 
     // Tab 2: Protection Rules & Exclusions
     private readonly CheckBox _chkAddrBar;
@@ -210,7 +212,7 @@ public sealed class SettingsForm : Form
 
         var grpTiming = new GroupBox
         {
-            Text = "타이밍 동기화 (OBS 렌더링 지연 필터 없이도 정밀 맞춤)",
+            Text = "타이밍 자동 동기화 (OBS 렌더링 지연은 자동 감지 · 없으면 기존 환경 그대로 0ms 작동)",
             Dock = DockStyle.Top,
             AutoSize = true,
             Padding = new Padding(10)
@@ -221,9 +223,9 @@ public sealed class SettingsForm : Form
         tGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 70));
 
         var presetFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        var btnP1 = new Button { Text = "원컴 기본 (20ms)", AutoSize = true };
-        var btnP2 = new Button { Text = "투컴 캡처카드 (55ms)", AutoSize = true };
-        var btnP3 = new Button { Text = "투컴+렌더링지연 (220ms)", AutoSize = true };
+        var btnP1 = new Button { Text = "원컴 자동 (0ms)", AutoSize = true };
+        var btnP2 = new Button { Text = "투컴 캡처카드 (45ms)", AutoSize = true };
+        var btnP3 = new Button { Text = "수동 고지연 (120ms)", AutoSize = true };
         var btnCal = new Button { Text = "실시간 타이밍 맞추기...", AutoSize = true, BackColor = Color.FromArgb(225, 240, 255) };
         presetFlow.Controls.AddRange(new Control[] { btnP1, btnP2, btnP3, btnCal });
         tGrid.Controls.Add(presetFlow, 0, 0);
@@ -254,11 +256,13 @@ public sealed class SettingsForm : Form
         grpTiming.Controls.Add(tGrid);
         connLayout.Controls.Add(grpTiming, 0, 1);
 
-        var grpStartup = new GroupBox { Text = "시작 시 자동 실행 및 트레이 실행", Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(10) };
+        var grpStartup = new GroupBox { Text = "방송 중 감시 · 시작 자동 실행 · 트레이 실행", Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(10) };
         var startFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.TopDown };
+        _chkOnlyWhenLive = new CheckBox { Text = "방송 중일 때만 자동 블러 켜기 (비방 시 자동 꺼짐 · 테스트/긴급블러는 비방에도 작동)", AutoSize = true };
+        _chkIncludeRecording = new CheckBox { Text = "  └ 녹화 중에도 자동 블러 활성화", AutoSize = true };
         _chkStartWithWindows = new CheckBox { Text = "Windows 시작 시 자동 실행 (로그인 시 자동 기동)", AutoSize = true };
         _chkStartMinimizedToTray = new CheckBox { Text = "시작 시 트레이 아이콘으로 조용히 실행 (설정 창 숨김)", AutoSize = true };
-        startFlow.Controls.AddRange(new Control[] { _chkStartWithWindows, _chkStartMinimizedToTray });
+        startFlow.Controls.AddRange(new Control[] { _chkOnlyWhenLive, _chkIncludeRecording, _chkStartWithWindows, _chkStartMinimizedToTray });
         grpStartup.Controls.Add(startFlow);
         connLayout.Controls.Add(grpStartup, 0, 2);
 
@@ -351,7 +355,7 @@ public sealed class SettingsForm : Form
         _txtUpdateUrl = new TextBox
         {
             Dock = DockStyle.Fill,
-            PlaceholderText = AutoUpdater.ReleaseFeed
+            PlaceholderText = "예: https://api.github.com/repos/OWNER/stream-privacy-blur/releases/latest"
         };
         urlBox.Controls.Add(_txtUpdateUrl);
         updLayout.Controls.Add(urlBox, 0, 2);
@@ -393,10 +397,11 @@ public sealed class SettingsForm : Form
         _tbLeadSafety.ValueChanged += (_, _) => UpdateTimingLabels();
         _tbTrailSafety.ValueChanged += (_, _) => UpdateTimingLabels();
         _chkMessengers.CheckedChanged += (_, _) => _chkBlurAllDiscord.Enabled = _chkMessengers.Checked;
+        _chkOnlyWhenLive.CheckedChanged += (_, _) => _chkIncludeRecording.Enabled = _chkOnlyWhenLive.Checked;
 
-        btnP1.Click += (_, _) => { _rbSinglePc.Checked = true; _tbVideoDelay.Value = 20; _tbLeadSafety.Value = 35; _tbTrailSafety.Value = 70; UpdateTimingLabels(); };
-        btnP2.Click += (_, _) => { _rbDualPc.Checked = true; _tbVideoDelay.Value = 55; _tbLeadSafety.Value = 35; _tbTrailSafety.Value = 80; UpdateTimingLabels(); };
-        btnP3.Click += (_, _) => { _rbDualPc.Checked = true; _tbVideoDelay.Value = 220; _tbLeadSafety.Value = 35; _tbTrailSafety.Value = 90; UpdateTimingLabels(); };
+        btnP1.Click += (_, _) => { _rbSinglePc.Checked = true; _tbVideoDelay.Value = 0; _tbLeadSafety.Value = 35; _tbTrailSafety.Value = 70; UpdateTimingLabels(); };
+        btnP2.Click += (_, _) => { _rbDualPc.Checked = true; _tbVideoDelay.Value = 45; _tbLeadSafety.Value = 35; _tbTrailSafety.Value = 80; UpdateTimingLabels(); };
+        btnP3.Click += (_, _) => { _rbDualPc.Checked = true; _tbVideoDelay.Value = 120; _tbLeadSafety.Value = 35; _tbTrailSafety.Value = 90; UpdateTimingLabels(); };
         btnCal.Click += (_, _) => ToggleCalibrationWindow();
 
         _btnCheckUpdate.Click += async (_, _) => await CheckUpdateUiAsync();
@@ -411,17 +416,7 @@ public sealed class SettingsForm : Form
             try { Process.Start(new ProcessStartInfo("explorer.exe", extDir) { UseShellExecute = true }); } catch { }
         };
 
-        btnSave.Click += (_, _) =>
-        {
-            if (_rbDualPc.Checked && !AgentConfig.IsPeerAddress(_txtHost.Text.Trim()))
-            {
-                MessageBox.Show("투컴 연결에 사용할 송출 PC의 IPv4 주소를 입력해 주세요.", "입력 확인");
-                return;
-            }
-            ApplyUiToConfig();
-            _onSaved();
-            Close();
-        };
+        btnSave.Click += (_, _) => { ApplyUiToConfig(); _onSaved(); Close(); };
         btnTrayHide.Click += (_, _) => Close();
 
         LoadConfigToUi();
@@ -468,6 +463,9 @@ public sealed class SettingsForm : Form
         _tbLeadSafety.Value = Math.Clamp(_config.LeadSafetyMs, 0, 120);
         _tbTrailSafety.Value = Math.Clamp(_config.TrailSafetyMs, 20, 300);
 
+        _chkOnlyWhenLive.Checked = _config.OnlyWhenLive;
+        _chkIncludeRecording.Checked = _config.IncludeRecordingInLive;
+        _chkIncludeRecording.Enabled = _chkOnlyWhenLive.Checked;
         _chkStartWithWindows.Checked = StartupManager.IsAutoStartEnabled() || _config.StartWithWindows;
         _chkStartMinimizedToTray.Checked = _config.StartMinimizedToTray;
 
@@ -536,6 +534,8 @@ public sealed class SettingsForm : Form
         _config.LeadSafetyMs = _tbLeadSafety.Value;
         _config.TrailSafetyMs = _tbTrailSafety.Value;
 
+        _config.OnlyWhenLive = _chkOnlyWhenLive.Checked;
+        _config.IncludeRecordingInLive = _chkIncludeRecording.Checked;
         _config.StartWithWindows = _chkStartWithWindows.Checked;
         _config.StartMinimizedToTray = _chkStartMinimizedToTray.Checked;
         StartupManager.SetAutoStart(_config.StartWithWindows, _config.StartMinimizedToTray);

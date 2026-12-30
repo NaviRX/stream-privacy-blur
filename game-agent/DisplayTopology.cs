@@ -252,7 +252,7 @@ public static class DisplayTopology
         var primary4k = monitors.FirstOrDefault(m => m.IsPrimary && m.Bounds.Width >= 3800 && m.Bounds.Height >= 2100);
         if (primary4k != null) return primary4k;
 
-        // Priority 3: Any 4K monitor
+        // Priority 3: Any 4K monitor (e.g. AW2725Q)
         var any4k = monitors.FirstOrDefault(m => m.Bounds.Width >= 3800 && m.Bounds.Height >= 2100);
         if (any4k != null) return any4k;
 

@@ -9,9 +9,9 @@
     <AssemblyName>StreamPrivacyBlur-Setup</AssemblyName>
     <RootNamespace>StreamPrivacyBlur.Agent</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <Version>2.2.0</Version>
+    <Version>2.3.0</Version>
     <Product>Stream Privacy Blur</Product>
-    <Description>1PC/2PC OBS GPU Gaussian Blur for Browser, Messengers, Notifications, Studio &amp; Payment Privacy</Description>
+    <Description>1PC/2PC OBS GPU Gaussian Blur for Browser, Location, PII, Messengers, Notifications, Studio &amp; Payment Privacy</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -19,8 +19,13 @@
     <EmbeddedResource Include="..\edge-extension\manifest.json" LogicalName="StreamPrivacyBlur.edge_extension.manifest.json" />
     <EmbeddedResource Include="..\edge-extension\background.js" LogicalName="StreamPrivacyBlur.edge_extension.background.js" />
     <EmbeddedResource Include="..\edge-extension\content.js" LogicalName="StreamPrivacyBlur.edge_extension.content.js" />
+    <EmbeddedResource Include="..\edge-extension\geo_spoof.js" LogicalName="StreamPrivacyBlur.edge_extension.geo_spoof.js" />
     <EmbeddedResource Include="..\edge-extension\popup.html" LogicalName="StreamPrivacyBlur.edge_extension.popup.html" />
     <EmbeddedResource Include="..\edge-extension\popup.js" LogicalName="StreamPrivacyBlur.edge_extension.popup.js" />
+    <EmbeddedResource Include="..\edge-extension\icons\icon16.png" LogicalName="StreamPrivacyBlur.edge_extension.icons.icon16.png" />
+    <EmbeddedResource Include="..\edge-extension\icons\icon32.png" LogicalName="StreamPrivacyBlur.edge_extension.icons.icon32.png" />
+    <EmbeddedResource Include="..\edge-extension\icons\icon48.png" LogicalName="StreamPrivacyBlur.edge_extension.icons.icon48.png" />
+    <EmbeddedResource Include="..\edge-extension\icons\icon128.png" LogicalName="StreamPrivacyBlur.edge_extension.icons.icon128.png" />
     <EmbeddedResource Include="..\README.md" LogicalName="StreamPrivacyBlur.README.md" />
   </ItemGroup>
 </Project>

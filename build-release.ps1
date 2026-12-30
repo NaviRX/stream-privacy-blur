@@ -15,21 +15,10 @@ $root = $PSScriptRoot
 $csproj = Join-Path $root "game-agent\StreamPrivacyBlur.Agent.csproj"
 $distDir = Join-Path $root "dist"
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-if ((Get-Item -LiteralPath $distDir).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-    throw "dist must be a local directory inside the project"
-}
-
-function Remove-PublishStagingDirectory([string]$Path) {
-    $item = Get-Item -LiteralPath $Path
-    if ($item.Parent.FullName -ne $distDir -or $item.Name -notmatch '^tmp-(standalone|lite)-[0-9a-f]{32}$' -or
-        ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw "Unexpected publish directory"
-    }
-    Remove-Item -LiteralPath $item.FullName -Recurse -Force
-}
 
 Write-Output "=== 1. Publishing Standalone Single-File Setup (No .NET runtime required on target PC) ==="
-$standaloneOut = Join-Path $distDir ("tmp-standalone-" + [guid]::NewGuid().ToString('N'))
+$standaloneOut = Join-Path $root "dist\tmp-standalone"
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $standaloneOut
 & $DotnetExe publish $csproj -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=true `
     -p:EnableCompressionInSingleFile=true `
@@ -41,10 +30,11 @@ if ($LASTEXITCODE -ne 0) { throw "Standalone publish failed" }
 
 $standaloneExe = Join-Path $distDir "StreamPrivacyBlur-Setup.exe"
 Copy-Item (Join-Path $standaloneOut "StreamPrivacyBlur-Setup.exe") $standaloneExe -Force
-Remove-PublishStagingDirectory $standaloneOut
+Remove-Item -Recurse -Force $standaloneOut
 
 Write-Output "=== 2. Publishing Lightweight Single-File Setup (.NET 8 Desktop Runtime required) ==="
-$liteOut = Join-Path $distDir ("tmp-lite-" + [guid]::NewGuid().ToString('N'))
+$liteOut = Join-Path $root "dist\tmp-lite"
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $liteOut
 & $DotnetExe publish $csproj -c Release -r win-x64 --self-contained false `
     -p:PublishSingleFile=true `
     -p:DebugType=None `
@@ -54,17 +44,26 @@ if ($LASTEXITCODE -ne 0) { throw "Lite publish failed" }
 
 $liteExe = Join-Path $distDir "StreamPrivacyBlur-Setup-Lite.exe"
 Copy-Item (Join-Path $liteOut "StreamPrivacyBlur-Setup.exe") $liteExe -Force
-Remove-PublishStagingDirectory $liteOut
+Remove-Item -Recurse -Force $liteOut
 
 Write-Output "=== 3. Running Automated Self-Tests on Standalone Installer ==="
-$p = Start-Process -FilePath $standaloneExe -ArgumentList "--self-test" -WindowStyle Hidden -Wait -PassThru
+$p = Start-Process -FilePath $standaloneExe -ArgumentList "--self-test" -NoNewWindow -Wait -PassThru
 Write-Output "SELF_TEST_EXIT_CODE=$($p.ExitCode)"
 if ($p.ExitCode -ne 0) { throw "Standalone self-test failed with code $($p.ExitCode)" }
 
-Write-Output "=== 4. Packaging SHA-256 Checksums ==="
+Write-Output "=== 4. Packaging Chrome Web Store ZIP ==="
+$cwsDir = Join-Path $distDir "chrome-web-store"
+New-Item -ItemType Directory -Force -Path $cwsDir | Out-Null
+$cwsZip = Join-Path $cwsDir "StreamPrivacyBlur-ChromeWebStore-v2.3.0.zip"
+Remove-Item -Force -ErrorAction SilentlyContinue $cwsZip
+Compress-Archive -Path (Join-Path $root "edge-extension\*") -DestinationPath $cwsZip -Force
+Write-Output "CWS_ZIP_CREATED: $cwsZip ($((Get-Item $cwsZip).Length) bytes)"
+
+Write-Output "=== 5. Packaging SHA-256 Checksums ==="
 $hashes = @(
     Get-FileHash $standaloneExe -Algorithm SHA256
     Get-FileHash $liteExe -Algorithm SHA256
+    Get-FileHash $cwsZip -Algorithm SHA256
 ) | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" }
 [System.IO.File]::WriteAllText((Join-Path $distDir "SHA256SUMS.txt"), ($hashes -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
 

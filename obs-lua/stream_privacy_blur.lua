@@ -1,9 +1,15 @@
 --[[
-  Stream Privacy Blur (SPB) - OBS Lua Custom GPU Gaussian Blur Filter
+  Stream Privacy Blur (SPB) v2.3 - OBS Lua Custom GPU Gaussian Blur Filter
   - Renders smooth rounded-rectangle Gaussian blur on selected regions of a source
-    (e.g., a display capture or capture card) without altering the local monitor.
-  - Receives real-time normalized blur rectangles over LAN UDP (LuaJIT FFI ws2_32).
-  - Skips the blur shader when there are no active rectangles.
+    without altering the user's monitor.
+  - Live Broadcast Monitor: automatically turns OFF when not streaming (and optionally
+    recording), and turns ON the instant streaming starts (OBS_FRONTEND_EVENT_STREAMING_STARTING).
+    Test previews & manual emergency blur still work offline for easy setup/calibration.
+  - Auto-detects any enabled upstream 'gpu_delay' (Render Delay) filter on the same source:
+      * If Render Delay exists: automatically syncs blur onset/release to that delay so
+        existing delay does NOT break blur timing, while adding 0ms extra video delay.
+      * If Render Delay does NOT exist: runs with 0ms delay so existing setup stays unchanged.
+  - Zero GPU overhead when inactive (skips filter completely).
 ]]
 
 local obs = obslua
@@ -16,9 +22,27 @@ local MAX_RECTS = 8
 local DEFAULT_PORT = 19847
 local PROTOCOL_PREFIX = "SPB1"
 
+-- Packet flags bitmask (from Agent):
+--   bit 0 (1): strong blur (sensitive page / messenger / fullscreen)
+--   bit 1 (2): force active even when offline (test blur, calibration, manual emergency blur)
+--   bit 2 (4): agent requests live-only mode override (when bit 3 is also considered)
+--   bit 3 (8): agent policy present flag (bits 4,5 carry agent's only_when_live & include_recording)
+--   bit 4 (16): agent's only_when_live setting
+--   bit 5 (32): agent's include_recording setting
+local FLAG_STRONG_BLUR     = 1
+local FLAG_FORCE_OFFLINE   = 2
+local FLAG_HAS_LIVE_POLICY = 8
+local FLAG_LIVE_ONLY       = 16
+local FLAG_INCLUDE_REC     = 32
+
 -- ============================================================================
--- Shared UDP Receiver State (shared across filter instances if multiple exist)
+-- Shared Live Status & UDP Receiver State
 -- ============================================================================
+local live_state = {
+    streaming = false,
+    recording = false,
+}
+
 local udp_state = {
     initialized = false,
     ffi_available = false,
@@ -29,11 +53,11 @@ local udp_state = {
     last_rx_time = 0,
     last_seq = 0,
     flags = 0,
-    rects = {},       -- list of {x0, y0, x1, y1}
-    last_rects = {},  -- retained briefly for smooth fade-out
+    rects = {},
     packet_count = 0,
     invalid_token_count = 0,
     secret_token = "",
+    history = {},
 }
 
 local function now_sec()
@@ -51,8 +75,35 @@ local function log_warn(msg)
     obs.script_log(obs.LOG_WARNING, "[StreamPrivacyBlur] " .. tostring(msg))
 end
 
+local function refresh_obs_live_state()
+    local ok_s, st = pcall(obs.obs_frontend_streaming_active)
+    if ok_s and type(st) == "boolean" then
+        live_state.streaming = st
+    end
+    local ok_r, rc = pcall(obs.obs_frontend_recording_active)
+    if ok_r and type(rc) == "boolean" then
+        live_state.recording = rc
+    end
+end
+
+local function on_frontend_event(event)
+    if event == obs.OBS_FRONTEND_EVENT_STREAMING_STARTING or event == obs.OBS_FRONTEND_EVENT_STREAMING_STARTED then
+        live_state.streaming = true
+        log_info("Broadcast LIVE detected -> Privacy blur armed")
+    elseif event == obs.OBS_FRONTEND_EVENT_STREAMING_STOPPING or event == obs.OBS_FRONTEND_EVENT_STREAMING_STOPPED then
+        live_state.streaming = false
+        log_info("Broadcast OFFLINE detected -> Privacy blur auto-standby")
+    elseif event == obs.OBS_FRONTEND_EVENT_RECORDING_STARTING or event == obs.OBS_FRONTEND_EVENT_RECORDING_STARTED then
+        live_state.recording = true
+    elseif event == obs.OBS_FRONTEND_EVENT_RECORDING_STOPPING or event == obs.OBS_FRONTEND_EVENT_RECORDING_STOPPED then
+        live_state.recording = false
+    elseif event == obs.OBS_FRONTEND_EVENT_FINISHED_LOADING then
+        refresh_obs_live_state()
+    end
+end
+
 -- ============================================================================
--- LuaJIT FFI Winsock2 (ws2_32.dll) Non-blocking UDP Receiver
+-- LuaJIT FFI Winsock2 (ws2_32.dll) Non-blocking UDP Receiver + Live Status Reply
 -- ============================================================================
 local INVALID_SOCKET_VAL = nil
 local AF_INET = 2
@@ -101,6 +152,7 @@ local function init_winsock_ffi()
             int      ioctlsocket(SOCKET s, uint32_t cmd, uint32_t* argp);
             int      bind(SOCKET s, const SPB_SOCKADDR_IN* name, int namelen);
             int      recvfrom(SOCKET s, char* buf, int len, int flags, SPB_SOCKADDR_IN* from, int* fromlen);
+            int      sendto(SOCKET s, const char* buf, int len, int flags, const SPB_SOCKADDR_IN* to, int tolen);
             int      closesocket(SOCKET s);
             uint16_t htons(uint16_t hostshort);
         ]]
@@ -170,7 +222,7 @@ local function ensure_udp_socket(port)
         local addr = ffi.new("SPB_SOCKADDR_IN")
         addr.sin_family = AF_INET
         addr.sin_port = ws2.htons(port)
-        addr.sin_addr = 0 -- INADDR_ANY (restricted by Windows Firewall + token)
+        addr.sin_addr = 0
 
         if ws2.bind(s, addr, ffi.sizeof(addr)) ~= 0 then
             local e = ws2.WSAGetLastError()
@@ -214,28 +266,112 @@ local function clamp01(v)
     return v
 end
 
+local function record_history(t, rects, flags)
+    local hist = udp_state.history
+    hist[#hist + 1] = { t = t, rects = rects, flags = flags }
+    local cutoff = t - 2.0
+    while #hist > 2 and hist[2].t < cutoff do
+        table.remove(hist, 1)
+    end
+end
+
+local function merge_rects(input)
+    local list = {}
+    for i = 1, #input do
+        local r = input[i]
+        list[#list + 1] = { r[1], r[2], r[3], r[4] }
+    end
+    local tol = 0.008
+    local changed = true
+    while changed and #list > 1 do
+        changed = false
+        for i = 1, #list do
+            local a = list[i]
+            for j = i + 1, #list do
+                local b = list[j]
+                if a[1] <= b[3] + tol and a[3] + tol >= b[1] and
+                   a[2] <= b[4] + tol and a[4] + tol >= b[2] then
+                    a[1] = math.min(a[1], b[1])
+                    a[2] = math.min(a[2], b[2])
+                    a[3] = math.max(a[3], b[3])
+                    a[4] = math.max(a[4], b[4])
+                    table.remove(list, j)
+                    changed = true
+                    break
+                end
+            end
+            if changed then break end
+        end
+    end
+    if #list > MAX_RECTS then
+        local trimmed = {}
+        for i = 1, MAX_RECTS do trimmed[i] = list[i] end
+        return trimmed
+    end
+    return list
+end
+
+local function evaluate_history_window(t, delay_ms, lead_ms, trail_ms)
+    local hist = udp_state.history
+    if #hist == 0 then return {}, 0 end
+
+    if delay_ms <= 0 then
+        return udp_state.rects, udp_state.flags
+    end
+
+    local onset_s = math.max(0.0, (delay_ms - lead_ms) / 1000.0)
+    local release_s = math.max(0.02, (delay_ms + trail_ms) / 1000.0)
+    local win_start = t - release_s
+    local win_end = t - onset_s
+
+    local combined = {}
+    local flags = 0
+    for i = 1, #hist do
+        local s = hist[i]
+        local s_end = (i < #hist) and hist[i + 1].t or t
+        if s_end >= win_start and s.t <= win_end then
+            if #s.rects > 0 then
+                for k = 1, #s.rects do
+                    combined[#combined + 1] = s.rects[k]
+                end
+                flags = bit.bor(flags, s.flags or 0)
+            end
+        end
+    end
+
+    if #combined == 0 then return {}, 0 end
+    return merge_rects(combined), flags
+end
+
 local function parse_packet(payload, expected_token)
-    -- Format: SPB1|<token>|<seq>|<flags>|<count>|<x0,y0,x1,y1>;...
+    -- Handle lightweight live-status ping: SPB_PING|<token>
+    local ping_tok = payload:match("^SPB_PING|(.*)$")
+    if ping_tok ~= nil then
+        if expected_token and expected_token ~= "" and ping_tok ~= expected_token then
+            return false, false
+        end
+        return true, true
+    end
+
     local prefix, token, seq_s, flags_s, count_s, body =
         payload:match("^([^|]+)|([^|]*)|([^|]+)|([^|]+)|([^|]+)|(.*)$")
     if prefix ~= PROTOCOL_PREFIX then
-        return false
+        return false, false
     end
 
-    if not expected_token or expected_token == "" or token ~= expected_token then
+    if expected_token and expected_token ~= "" and token ~= expected_token then
         udp_state.invalid_token_count = udp_state.invalid_token_count + 1
-        return false
+        return false, false
     end
 
     local seq = tonumber(seq_s)
     local flags = tonumber(flags_s) or 0
     local count = tonumber(count_s) or 0
-    if not seq then return false end
+    if not seq then return false, false end
 
     local t = now_sec()
-    -- Reject out-of-order stale packets, unless sender restarted (gap > 1.5s or seq <= 2)
     if seq < udp_state.last_seq and (t - udp_state.last_rx_time) < 1.5 and seq > 2 then
-        return false
+        return false, false
     end
 
     local rects = {}
@@ -256,25 +392,31 @@ local function parse_packet(payload, expected_token)
     udp_state.last_seq = seq
     udp_state.last_rx_time = t
     udp_state.flags = flags
+    udp_state.rects = rects
     udp_state.packet_count = udp_state.packet_count + 1
     if udp_state.packet_count == 1 then
         log_info("First valid UDP packet received (seq=" .. tostring(seq) .. ", rects=" .. tostring(#rects) .. ")")
     end
-
-    if #rects > 0 then
-        udp_state.rects = rects
-        udp_state.last_rects = rects
-    else
-        udp_state.rects = {}
-    end
-    return true
+    record_history(t, rects, flags)
+    return true, true
 end
 
 local rx_buf = nil
 local rx_from = nil
 local rx_fromlen = nil
 
-local function poll_udp(expected_token)
+local function send_live_status_reply(filter, addr, addr_len)
+    if udp_state.sock == nil or udp_state.ws2 == nil then return end
+    local s_flag = live_state.streaming and 1 or 0
+    local r_flag = live_state.recording and 1 or 0
+    local d_ms = filter and filter.detected_gpu_delay_ms or 0
+    local reply = string.format("SPB_STAT|%d|%d|%d", s_flag, r_flag, d_ms)
+    pcall(function()
+        udp_state.ws2.sendto(udp_state.sock, reply, #reply, 0, addr, addr_len)
+    end)
+end
+
+local function poll_udp(filter, expected_token)
     if udp_state.sock == nil or udp_state.ws2 == nil then
         return
     end
@@ -292,10 +434,46 @@ local function poll_udp(expected_token)
             break
         end
         local payload = ffi.string(rx_buf, n)
-        -- Trim trailing CR/LF
         payload = payload:gsub("[\r\n]+$", "")
-        parse_packet(payload, expected_token)
+        local valid, should_reply = parse_packet(payload, expected_token)
+        if valid and should_reply then
+            send_live_status_reply(filter, rx_from, rx_fromlen[0])
+        end
     end
+end
+
+-- ============================================================================
+-- Automatic Upstream 'gpu_delay' (Render Delay) Detector
+-- ============================================================================
+local function detect_upstream_gpu_delay_ms(filter)
+    local total_delay = 0
+    if not filter or not filter.context then return 0 end
+
+    local parent = obs.obs_filter_get_parent(filter.context)
+    if parent == nil then return 0 end
+
+    local my_name = obs.obs_source_get_name(filter.context)
+    local filters = obs.obs_source_enum_filters(parent)
+    if filters ~= nil then
+        for _, f in ipairs(filters) do
+            local fname = obs.obs_source_get_name(f)
+            if fname == my_name then
+                break
+            end
+            local fid = obs.obs_source_get_id(f)
+            if fid == "gpu_delay" and obs.obs_source_enabled(f) then
+                local fset = obs.obs_source_get_settings(f)
+                if fset ~= nil then
+                    local d = obs.obs_data_get_int(fset, "delay_ms")
+                    if d > 0 then total_delay = total_delay + d end
+                    obs.obs_data_release(fset)
+                end
+            end
+        end
+        obs.source_list_release(filters)
+    end
+
+    return total_delay
 end
 
 -- ============================================================================
@@ -350,7 +528,6 @@ float eval_rect_mask(float2 px, float4 r_uv, float radius_px) {
     float cr = min(radius_px, min(half_sz.x, half_sz.y));
     float2 q = abs(px - center) - (half_sz - float2(cr, cr));
     float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - cr;
-    // Soft 5px anti-aliased edge feather
     return saturate(0.5 - d / 5.0);
 }
 
@@ -378,14 +555,12 @@ float4 PSBlur(VertData v_in) : TARGET {
         return orig;
     }
 
-    // 3-ring isotropic Gaussian disk (1 + 8 + 12 + 16 = 37 taps)
     float2 inv_size = 1.0 / max(tex_size, float2(1.0, 1.0));
     float2 rad_uv = blur_radius * inv_size;
 
     float4 accum = orig * 1.0;
     float  wsum  = 1.0;
 
-    // Ring 1: 8 taps at 0.34 R (weight = exp(-2.2 * 0.34^2) = 0.775)
     float w1 = 0.775;
     float2 r1 = rad_uv * 0.34;
     for (int i = 0; i < 8; i++) {
@@ -395,7 +570,6 @@ float4 PSBlur(VertData v_in) : TARGET {
         wsum += w1;
     }
 
-    // Ring 2: 12 taps at 0.67 R (weight = exp(-2.2 * 0.67^2) = 0.372)
     float w2 = 0.372;
     float2 r2 = rad_uv * 0.67;
     for (int j = 0; j < 12; j++) {
@@ -405,7 +579,6 @@ float4 PSBlur(VertData v_in) : TARGET {
         wsum += w2;
     }
 
-    // Ring 3: 16 taps at 1.00 R (weight = exp(-2.2 * 1.00^2) = 0.111)
     float w3 = 0.111;
     float2 r3 = rad_uv;
     for (int k = 0; k < 16; k++) {
@@ -416,7 +589,6 @@ float4 PSBlur(VertData v_in) : TARGET {
     }
 
     float4 blurred = accum / wsum;
-    // Subtle dark frosted glass tint to eliminate high-contrast text silhouettes
     float4 frosted = lerp(blurred, float4(0.05, 0.06, 0.08, blurred.a), saturate(frost_tint));
     return lerp(orig, frosted, mask);
 }
@@ -436,6 +608,11 @@ technique Draw
 -- ============================================================================
 local S_PORT          = "udp_port"
 local S_TOKEN         = "secret_token"
+local S_ONLY_LIVE     = "only_when_live"
+local S_INCLUDE_REC   = "include_recording"
+local S_AUTO_SYNC     = "auto_sync_gpu_delay"
+local S_LEAD_MS       = "lead_safety_ms"
+local S_TRAIL_MS      = "trail_safety_ms"
 local S_BLUR_RADIUS   = "blur_radius"
 local S_CORNER_RADIUS = "corner_radius"
 local S_FROST_TINT    = "frost_tint"
@@ -474,6 +651,13 @@ source_def.create = function(settings, source)
         height = 0,
         udp_port = DEFAULT_PORT,
         secret_token = "",
+        only_when_live = true,
+        include_recording = true,
+        auto_sync_gpu_delay = true,
+        lead_safety_ms = 35,
+        trail_safety_ms = 60,
+        detected_gpu_delay_ms = 0,
+        last_delay_probe_t = 0,
         blur_radius = 36.0,
         corner_radius = 16.0,
         frost_tint = 0.14,
@@ -485,6 +669,8 @@ source_def.create = function(settings, source)
         v_tex_size = make_vec2(1920, 1080),
         v_rects = {},
         active_rects = {},
+        active_flags = 0,
+        last_rects = {},
     }
 
     for i = 1, MAX_RECTS do
@@ -535,6 +721,11 @@ end
 source_def.get_defaults = function(settings)
     obs.obs_data_set_default_int(settings, S_PORT, DEFAULT_PORT)
     obs.obs_data_set_default_string(settings, S_TOKEN, "")
+    obs.obs_data_set_default_bool(settings, S_ONLY_LIVE, true)
+    obs.obs_data_set_default_bool(settings, S_INCLUDE_REC, true)
+    obs.obs_data_set_default_bool(settings, S_AUTO_SYNC, true)
+    obs.obs_data_set_default_int(settings, S_LEAD_MS, 35)
+    obs.obs_data_set_default_int(settings, S_TRAIL_MS, 60)
     obs.obs_data_set_default_double(settings, S_BLUR_RADIUS, 36.0)
     obs.obs_data_set_default_double(settings, S_CORNER_RADIUS, 16.0)
     obs.obs_data_set_default_double(settings, S_FROST_TINT, 0.14)
@@ -548,25 +739,35 @@ source_def.get_properties = function(filter)
     local props = obs.obs_properties_create()
     obs.obs_properties_add_int(props, S_PORT, "UDP 수신 포트", 1024, 65535, 1)
     obs.obs_properties_add_text(props, S_TOKEN, "보안 토큰 (비우면 spb-secret.txt 사용)", obs.OBS_TEXT_PASSWORD)
+    obs.obs_properties_add_bool(props, S_ONLY_LIVE, "방송 중일 때만 블러 활성화 (비방 시 자동 끄기)")
+    obs.obs_properties_add_bool(props, S_INCLUDE_REC, "녹화 중에도 블러 활성화")
+    obs.obs_properties_add_bool(props, S_AUTO_SYNC, "기존 렌더링 지연(gpu_delay) 자동 감지 및 타이밍 보정 (권장)")
+    obs.obs_properties_add_int(props, S_LEAD_MS, "자동 보정 선제 여유 (ms)", 0, 150, 5)
+    obs.obs_properties_add_int(props, S_TRAIL_MS, "자동 보정 해제 여유 (ms)", 0, 250, 10)
     obs.obs_properties_add_float_slider(props, S_BLUR_RADIUS, "블러 강도 (px)", 12.0, 90.0, 1.0)
     obs.obs_properties_add_float_slider(props, S_CORNER_RADIUS, "모서리 둥글기 (px)", 0.0, 40.0, 1.0)
     obs.obs_properties_add_float_slider(props, S_FROST_TINT, "프로스트 틴트", 0.0, 0.45, 0.01)
     obs.obs_properties_add_int(props, S_FADE_OUT_MS, "해제 페이드 시간 (ms)", 0, 500, 10)
     obs.obs_properties_add_int(props, S_TIMEOUT_MS, "자동 해제 타임아웃 (ms)", 500, 10000, 100)
-    obs.obs_properties_add_bool(props, S_TEST_PREVIEW, "테스트 블러 미리보기 (상단 주소창 예시)")
+    obs.obs_properties_add_bool(props, S_TEST_PREVIEW, "테스트 블러 미리보기 (비방 중에도 확인 가능)")
     obs.obs_properties_add_bool(props, S_BYPASS, "일시 중지 (블러 끄기)")
     return props
 end
 
 source_def.update = function(filter, settings)
-    filter.udp_port      = obs.obs_data_get_int(settings, S_PORT)
-    filter.blur_radius   = obs.obs_data_get_double(settings, S_BLUR_RADIUS)
-    filter.corner_radius = obs.obs_data_get_double(settings, S_CORNER_RADIUS)
-    filter.frost_tint    = obs.obs_data_get_double(settings, S_FROST_TINT)
-    filter.fade_out_ms   = obs.obs_data_get_int(settings, S_FADE_OUT_MS)
-    filter.timeout_ms    = obs.obs_data_get_int(settings, S_TIMEOUT_MS)
-    filter.test_preview  = obs.obs_data_get_bool(settings, S_TEST_PREVIEW)
-    filter.bypass        = obs.obs_data_get_bool(settings, S_BYPASS)
+    filter.udp_port            = obs.obs_data_get_int(settings, S_PORT)
+    filter.only_when_live      = obs.obs_data_get_bool(settings, S_ONLY_LIVE)
+    filter.include_recording   = obs.obs_data_get_bool(settings, S_INCLUDE_REC)
+    filter.auto_sync_gpu_delay = obs.obs_data_get_bool(settings, S_AUTO_SYNC)
+    filter.lead_safety_ms      = obs.obs_data_get_int(settings, S_LEAD_MS)
+    filter.trail_safety_ms     = obs.obs_data_get_int(settings, S_TRAIL_MS)
+    filter.blur_radius         = obs.obs_data_get_double(settings, S_BLUR_RADIUS)
+    filter.corner_radius       = obs.obs_data_get_double(settings, S_CORNER_RADIUS)
+    filter.frost_tint          = obs.obs_data_get_double(settings, S_FROST_TINT)
+    filter.fade_out_ms         = obs.obs_data_get_int(settings, S_FADE_OUT_MS)
+    filter.timeout_ms          = obs.obs_data_get_int(settings, S_TIMEOUT_MS)
+    filter.test_preview        = obs.obs_data_get_bool(settings, S_TEST_PREVIEW)
+    filter.bypass              = obs.obs_data_get_bool(settings, S_BYPASS)
 
     local tok = obs.obs_data_get_string(settings, S_TOKEN)
     if tok == nil or tok == "" then
@@ -594,34 +795,74 @@ source_def.video_tick = function(filter, seconds)
     end
 
     ensure_udp_socket(filter.udp_port)
-    poll_udp(filter.secret_token)
+    poll_udp(filter, filter.secret_token)
 
     local t = now_sec()
     local timeout_s = math.max(0.5, (filter.timeout_ms or 1500) / 1000.0)
     if #udp_state.rects > 0 and (t - udp_state.last_rx_time) > timeout_s then
         udp_state.rects = {}
+        record_history(t, {}, 0)
+    end
+
+    -- Re-probe upstream gpu_delay and OBS live status every 1.0s
+    if (t - filter.last_delay_probe_t) >= 1.0 then
+        filter.last_delay_probe_t = t
+        refresh_obs_live_state()
+        if filter.auto_sync_gpu_delay then
+            local prev = filter.detected_gpu_delay_ms
+            local cur = detect_upstream_gpu_delay_ms(filter)
+            if cur ~= prev then
+                filter.detected_gpu_delay_ms = cur
+                log_info("Upstream Render Delay (gpu_delay) auto-detected: " .. tostring(cur) .. " ms")
+            end
+        else
+            filter.detected_gpu_delay_ms = 0
+        end
     end
 
     if filter.test_preview then
-        filter.active_rects = {
-            { 0.08, 0.025, 0.68, 0.34 },
-        }
+        filter.active_rects = { { 0.08, 0.025, 0.68, 0.34 } }
+        filter.active_flags = 0
         filter.fade_alpha = 1.0
         return
     end
 
-    if #udp_state.rects > 0 then
-        -- Instant ON (0ms fade-in for leak prevention)
-        filter.active_rects = udp_state.rects
+    local desired_rects, desired_flags
+    if filter.auto_sync_gpu_delay and filter.detected_gpu_delay_ms > 0 then
+        desired_rects, desired_flags = evaluate_history_window(
+            t, filter.detected_gpu_delay_ms, filter.lead_safety_ms, filter.trail_safety_ms)
+    else
+        desired_rects = udp_state.rects
+        desired_flags = udp_state.flags
+    end
+
+    -- Live-broadcast gating: automatically stay OFF when offline unless test/calibration/manual override flag is set
+    local effective_only_live = filter.only_when_live
+    local effective_inc_rec = filter.include_recording
+    if bit.band(desired_flags or 0, FLAG_HAS_LIVE_POLICY) ~= 0 then
+        effective_only_live = bit.band(desired_flags, FLAG_LIVE_ONLY) ~= 0
+        effective_inc_rec = bit.band(desired_flags, FLAG_INCLUDE_REC) ~= 0
+    end
+
+    local force_offline = bit.band(desired_flags or 0, FLAG_FORCE_OFFLINE) ~= 0
+    local is_live = live_state.streaming or (effective_inc_rec and live_state.recording)
+    if effective_only_live and not is_live and not force_offline then
+        desired_rects = {}
+        desired_flags = 0
+    end
+
+    if #desired_rects > 0 then
+        filter.active_rects = desired_rects
+        filter.active_flags = desired_flags
+        filter.last_rects = desired_rects
         filter.fade_alpha = 1.0
-    elseif filter.fade_alpha > 0.0 and #udp_state.last_rects > 0 then
-        -- Smooth fade-out AFTER Agent timing window expires
+    elseif filter.fade_alpha > 0.0 and #filter.last_rects > 0 then
         local fade_sec = math.max(0.0, (filter.fade_out_ms or 110) / 1000.0)
         if fade_sec <= 0.005 then
             filter.fade_alpha = 0.0
             filter.active_rects = {}
         else
-            filter.active_rects = udp_state.last_rects
+            filter.active_rects = filter.last_rects
             filter.fade_alpha = math.max(0.0, filter.fade_alpha - (seconds / fade_sec))
             if filter.fade_alpha <= 0.001 then
                 filter.fade_alpha = 0.0
@@ -664,10 +905,9 @@ source_def.video_render = function(filter, effect)
     end
 
     local ok, err = pcall(function()
-        -- Scale blur/corner radius proportionally to resolution (tuned for 4K = 2160p base)
         local scale = height / 2160.0
         local effective_blur = filter.blur_radius * math.max(0.5, scale)
-        if bit.band(udp_state.flags or 0, 1) ~= 0 then
+        if bit.band(filter.active_flags or 0, FLAG_STRONG_BLUR) ~= 0 then
             effective_blur = effective_blur * 1.45
         end
         local effective_corner = filter.corner_radius * math.max(0.5, scale)
@@ -710,16 +950,18 @@ end
 
 function script_description()
     return [[
-<b>Stream Privacy Blur (GPU)</b><br/>
-선택한 OBS 소스에서 에이전트가 감지한 영역을 가립니다.<br/><br/>
-1. 디스플레이 캡처 또는 캡처보드 소스에 <b>Stream Privacy Blur (GPU)</b> 필터를 추가하세요.<br/>
-2. <b>렌더링 지연</b>을 사용 중이라면 그 아래에 배치하세요.<br/>
-3. 에이전트와 필터의 페어링 토큰을 맞추고 방송 전에 테스트 녹화를 확인하세요.
+<b>Stream Privacy Blur (GPU) v2.3</b><br/>
+내 화면은 원본으로 보이고, OBS 방송 화면에만 실시간 GPU 가우시안 블러를 적용합니다.<br/><br/>
+• <b>방송 중 감시 기능</b>: 방송(및 녹화) 중일 때만 자동으로 블러가 켜지고, 비방 시 자동으로 꺼집니다.<br/>
+• <b>렌더링 지연 자동 감지</b>: 기존 <code>gpu_delay</code>가 있으면 자동 보정, 없으면 0ms 그대로 기존 환경 유지.<br/>
+• 비활성 시 GPU 부하 0%로 자동 바이패스됩니다.
 ]]
 end
 
 function script_load(settings)
     obs.obs_register_source(source_def)
+    obs.obs_frontend_add_event_callback(on_frontend_event)
+    refresh_obs_live_state()
     log_info("Registered filter: " .. FILTER_ID)
 end
 

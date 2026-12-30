@@ -1,4 +1,5 @@
 const AGENT_URL = "http://127.0.0.1:19848/state";
+const AGENT_HEALTH_URL = "http://127.0.0.1:19848/health";
 
 const SENSITIVE_PREFIXES = [
   "edge://history",
@@ -48,6 +49,11 @@ const PAYMENT_HOSTS = [
   "www.paypal.com"
 ];
 
+const MAP_HOSTS = [
+  "map.naver.com",
+  "map.kakao.com"
+];
+
 const STUDIO_FULL_BLUR_PATTERNS = [
   /^https?:\/\/studio\.chzzk\.naver\.com\/.*(settlement|revenue|income|account|setting|stream-key)/i,
   /^https?:\/\/(studio|dashboard|my|point)\.sooplive\.co\.kr\/.*(settlement|revenue|exchange|balloon|point|info|setting|stream)/i,
@@ -58,6 +64,7 @@ const STUDIO_FULL_BLUR_PATTERNS = [
 const PAYMENT_PATH_PATTERN = /\/(checkout|ordersheet|order\/sheet|payment|pay\/order|billing|mypage\/address|mypage\/info|member\/modify)/i;
 
 const DEFAULT_SETTINGS = {
+  enabled: true,
   youtube: true,
   naver: true,
   google: true,
@@ -65,11 +72,18 @@ const DEFAULT_SETTINGS = {
   studioDashboard: true,
   webMail: true,
   paymentPrivacy: true,
+  locationPrivacy: true,
+  geoSpoofDokdo: true,
+  deliveryAndLogin: true,
+  piiTextBlur: true,
+  standaloneFallback: true,
+  protectedKeywords: [],
   customDomains: [],
   excludedDomains: []
 };
 
 let cachedSettings = { ...DEFAULT_SETTINGS };
+let agentOnline = false;
 
 async function loadSettings() {
   try {
@@ -77,6 +91,7 @@ async function loadSettings() {
     cachedSettings = { ...DEFAULT_SETTINGS, ...res };
     if (!Array.isArray(cachedSettings.customDomains)) cachedSettings.customDomains = [];
     if (!Array.isArray(cachedSettings.excludedDomains)) cachedSettings.excludedDomains = [];
+    if (!Array.isArray(cachedSettings.protectedKeywords)) cachedSettings.protectedKeywords = [];
   } catch {
     cachedSettings = { ...DEFAULT_SETTINGS };
   }
@@ -136,26 +151,48 @@ function classifyFullPageBlur(url) {
     }
   }
 
+  if (cachedSettings.locationPrivacy) {
+    if (MAP_HOSTS.some((h) => host === h) || (host.includes("google.") && parsed.pathname.startsWith("/maps"))) {
+      return "지도·위치 정보 보호";
+    }
+  }
+
   return null;
 }
 
 async function postState(payload) {
   try {
-    await fetch(AGENT_URL, {
+    const res = await fetch(AGENT_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
       keepalive: true
     });
+    agentOnline = res.ok;
   } catch {
-    // Agent might be restarting; ignore transient errors
+    agentOnline = false;
   }
+  return agentOnline;
+}
+
+async function probeAgentHealth() {
+  try {
+    const res = await fetch(AGENT_HEALTH_URL);
+    agentOnline = res.ok;
+  } catch {
+    agentOnline = false;
+  }
+  return agentOnline;
 }
 
 async function inspectActiveTab() {
   try {
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (!tab) return;
+    if (!cachedSettings.enabled) {
+      await postState({ site: "", sensitivePage: false, viewportWidth: 1, viewportHeight: 1, rects: [] });
+      return;
+    }
 
     const fullReason = classifyFullPageBlur(tab.url || "");
     if (fullReason) {
@@ -175,9 +212,7 @@ async function inspectActiveTab() {
         rects: []
       });
     }
-  } catch {
-    // Ignore when no window is focused
-  }
+  } catch {}
 }
 
 chrome.tabs.onActivated.addListener(() => inspectActiveTab());
@@ -191,22 +226,41 @@ chrome.windows.onFocusChanged.addListener((winId) => {
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || msg.type !== "SPB_STATE") return;
+  if (!msg) return;
+
+  if (msg.type === "SPB_GET_STATUS") {
+    probeAgentHealth().then((online) => {
+      const url = sender.tab?.url || "";
+      sendResponse({
+        agentOnline: online,
+        excluded: isExcludedUrl(url),
+        fullBlurReason: classifyFullPageBlur(url)
+      });
+    });
+    return true;
+  }
+
+  if (msg.type !== "SPB_STATE") return;
+
+  if (!cachedSettings.enabled) {
+    postState({ site: "", sensitivePage: false, viewportWidth: 1, viewportHeight: 1, rects: [] })
+      .then((online) => sendResponse({ ok: true, agentOnline: online, excluded: false }));
+    return true;
+  }
 
   if (sender.tab && !sender.tab.active) {
-    sendResponse({ ok: false, ignored: true });
+    sendResponse({ ok: false, ignored: true, agentOnline });
     return;
   }
 
-  // Whitelisted / excluded site: never blur
-  if (isExcludedUrl(sender.tab?.url || "")) {
-    postState({ site: "", sensitivePage: false, viewportWidth: 1, viewportHeight: 1, rects: [] });
-    sendResponse({ ok: true, excluded: true });
-    return;
+  const tabUrl = sender.tab?.url || "";
+  if (isExcludedUrl(tabUrl)) {
+    postState({ site: "", sensitivePage: false, viewportWidth: 1, viewportHeight: 1, rects: [] })
+      .then((online) => sendResponse({ ok: true, agentOnline: online, excluded: true }));
+    return true;
   }
 
-  // If URL already qualifies for full-page blur, preserve full-page blur
-  const fullReason = classifyFullPageBlur(sender.tab?.url || "");
+  const fullReason = classifyFullPageBlur(tabUrl);
   if (fullReason) {
     postState({
       site: fullReason,
@@ -214,17 +268,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       viewportWidth: 1,
       viewportHeight: 1,
       rects: []
-    });
-    sendResponse({ ok: true });
-    return;
+    }).then((online) => sendResponse({ ok: true, agentOnline: online, fullBlur: true }));
+    return true;
   }
-
-  const category = (msg.category || "").toLowerCase();
-  if (category === "youtube" && !cachedSettings.youtube) { sendResponse({ ok: true }); return; }
-  if (category === "naver" && !cachedSettings.naver) { sendResponse({ ok: true }); return; }
-  if (category === "google" && !cachedSettings.google) { sendResponse({ ok: true }); return; }
-  if (category === "studio" && !cachedSettings.studioDashboard) { sendResponse({ ok: true }); return; }
-  if (category === "payment" && !cachedSettings.paymentPrivacy) { sendResponse({ ok: true }); return; }
 
   postState({
     site: msg.site || "",
@@ -232,6 +278,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     viewportWidth: msg.viewportWidth || 1,
     viewportHeight: msg.viewportHeight || 1,
     rects: Array.isArray(msg.rects) ? msg.rects : []
-  });
-  sendResponse({ ok: true });
+  }).then((online) => sendResponse({ ok: true, agentOnline: online, fullBlur: false }));
+  return true;
 });

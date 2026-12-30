@@ -15,8 +15,13 @@ public static class EmbeddedAssets
         ("edge_extension.manifest.json", "edge-extension\\manifest.json"),
         ("edge_extension.background.js", "edge-extension\\background.js"),
         ("edge_extension.content.js", "edge-extension\\content.js"),
+        ("edge_extension.geo_spoof.js", "edge-extension\\geo_spoof.js"),
         ("edge_extension.popup.html", "edge-extension\\popup.html"),
-        ("edge_extension.popup.js", "edge-extension\\popup.js")
+        ("edge_extension.popup.js", "edge-extension\\popup.js"),
+        ("edge_extension.icons.icon16.png", "edge-extension\\icons\\icon16.png"),
+        ("edge_extension.icons.icon32.png", "edge-extension\\icons\\icon32.png"),
+        ("edge_extension.icons.icon48.png", "edge-extension\\icons\\icon48.png"),
+        ("edge_extension.icons.icon128.png", "edge-extension\\icons\\icon128.png")
     ];
 
     public static void ExtractExtension(string baseInstallDir)
@@ -94,6 +99,7 @@ public sealed class SetupWizardForm : Form
     private readonly NumericUpDown _numVideoDelay;
     private readonly CheckBox _chkAutoStart;
     private readonly CheckBox _chkStartToTray;
+    private readonly CheckBox _chkOnlyWhenLive;
     private readonly CheckBox _chkFirewall;
 
     private readonly TextBox _txtLog;
@@ -211,16 +217,17 @@ public sealed class SetupWizardForm : Form
         var optFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.TopDown };
 
         var delayRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-        delayRow.Controls.Add(new Label { Text = "영상 파이프라인 지연 보정 (ms):", AutoSize = true, Padding = new Padding(0, 5, 4, 0) });
-        _numVideoDelay = new NumericUpDown { Minimum = 0, Maximum = 1000, Value = 20, Width = 75 };
+        delayRow.Controls.Add(new Label { Text = "캡처 지연 보정 (ms):", AutoSize = true, Padding = new Padding(0, 5, 4, 0) });
+        _numVideoDelay = new NumericUpDown { Minimum = 0, Maximum = 1000, Value = 0, Width = 75 };
         delayRow.Controls.Add(_numVideoDelay);
-        delayRow.Controls.Add(new Label { Text = "(원컴 기본 20ms · 투컴 캡처카드 55ms · OBS 렌더링 지연 있으면 그 값 + 35ms)", AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(4, 5, 0, 0) });
+        delayRow.Controls.Add(new Label { Text = "(원컴 0ms · 투컴 캡처카드 45ms / OBS 렌더링 지연은 필터가 자동 감지!)", AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(4, 5, 0, 0) });
 
+        _chkOnlyWhenLive = new CheckBox { Text = "방송(또는 녹화) 중일 때만 자동 블러 켜기 (비방 시 자동 꺼짐)", Checked = true, AutoSize = true };
         _chkAutoStart = new CheckBox { Text = "Windows 시작 시 자동 실행 (로그인 시 자동 기동)", Checked = true, AutoSize = true };
         _chkStartToTray = new CheckBox { Text = "시작 시 트레이 아이콘으로 조용히 실행 (창 숨김)", Checked = true, AutoSize = true };
         _chkFirewall = new CheckBox { Text = "송출 PC 방화벽에 게임 PC IP 전용 UDP 인바운드 규칙 자동 추가 (관리자 권한 1회 요청)", Checked = true, AutoSize = true };
 
-        optFlow.Controls.AddRange(new Control[] { delayRow, _chkAutoStart, _chkStartToTray, _chkFirewall });
+        optFlow.Controls.AddRange(new Control[] { delayRow, _chkOnlyWhenLive, _chkAutoStart, _chkStartToTray, _chkFirewall });
         _grpTiming.Controls.Add(optFlow);
         root.Controls.Add(_grpTiming, 0, 4);
 
@@ -313,20 +320,17 @@ public sealed class SetupWizardForm : Form
     {
         if (_cmbSource.SelectedItem is ObsVideoSourceInfo src)
         {
-            int baseCap = _rb1Pc.Checked ? 20 : 55;
+            int baseCap = _rb1Pc.Checked ? 0 : 45;
             if (src.ExistingGpuDelayMs.HasValue)
             {
-                int rec = src.ExistingGpuDelayMs.Value + baseCap;
-                _lblObsDelayHint.Text = $"감지됨: '{src.Name}'에 렌더링 지연 {src.ExistingGpuDelayMs}ms 있음 → 권장 보정 {rec}ms";
-                if (_rb1Pc.Checked)
-                    _numVideoDelay.Value = Math.Clamp(rec, 0, 1000);
+                _lblObsDelayHint.Text = $"감지됨: '{src.Name}'에 기존 렌더링 지연 {src.ExistingGpuDelayMs}ms 있음 → OBS 필터가 자동 동기화 (추가 지연 0ms)";
             }
             else
             {
-                _lblObsDelayHint.Text = $"감지됨: '{src.Name}'에 렌더링 지연 필터 없음 → 권장 보정 {baseCap}ms";
-                if (_rb1Pc.Checked)
-                    _numVideoDelay.Value = baseCap;
+                _lblObsDelayHint.Text = $"감지됨: '{src.Name}'에 렌더링 지연 필터 없음 → 기존 환경 변경 없이 즉시 작동 (캡처 보정 {baseCap}ms)";
             }
+            if (_rb1Pc.Checked)
+                _numVideoDelay.Value = 0;
         }
     }
 
@@ -343,14 +347,13 @@ public sealed class SetupWizardForm : Form
             _chkFirewall.Enabled = false;
             _chkFirewall.Checked = false;
             _numVideoDelay.Enabled = true;
-            _numVideoDelay.Value = 20;
+            _numVideoDelay.Value = 0;
             UpdateDelaySuggestionFromSource();
         }
         else if (_rb2PcGame.Checked)
         {
             _lblPeerIp.Text = "송출 PC IP:";
-            _txtPeerIp.Clear();
-            _txtPeerIp.PlaceholderText = "송출 PC의 IPv4 주소";
+            if (_txtPeerIp.Text == "127.0.0.1") _txtPeerIp.Text = "192.168.0.33";
             _txtPeerIp.Enabled = true;
             _grpObs.Enabled = false;
             _chkAutoStart.Enabled = true;
@@ -358,13 +361,12 @@ public sealed class SetupWizardForm : Form
             _chkFirewall.Enabled = false;
             _chkFirewall.Checked = false;
             _numVideoDelay.Enabled = true;
-            _numVideoDelay.Value = 55;
+            _numVideoDelay.Value = 45;
         }
         else if (_rb2PcStream.Checked)
         {
             _lblPeerIp.Text = "허용할 게임 PC IP:";
-            _txtPeerIp.Clear();
-            _txtPeerIp.PlaceholderText = "게임 PC의 IPv4 주소 (여러 개는 쉼표로 구분)";
+            if (_txtPeerIp.Text == "127.0.0.1") _txtPeerIp.Text = "192.168.0.45";
             _txtPeerIp.Enabled = true;
             _grpObs.Enabled = true;
             _chkAutoStart.Enabled = false;
@@ -389,14 +391,6 @@ public sealed class SetupWizardForm : Form
         string peerIp = _txtPeerIp.Text.Trim();
         int port = (int)_numUdpPort.Value;
         string token = _txtToken.Text.Trim();
-
-        if ((_rb2PcGame.Checked && !AgentConfig.IsPeerAddress(peerIp)) ||
-            (_rb2PcStream.Checked && peerIp.Split(',').Any(ip => !AgentConfig.IsPeerAddress(ip.Trim()))))
-        {
-            MessageBox.Show("투컴 연결에 사용할 상대 PC의 IPv4 주소를 입력해 주세요.", "입력 확인", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            _txtPeerIp.Focus();
-            return;
-        }
 
         if (string.IsNullOrWhiteSpace(installDir))
         {
@@ -458,6 +452,8 @@ public sealed class SetupWizardForm : Form
                     VideoDelayMs = (int)_numVideoDelay.Value,
                     LeadSafetyMs = 35,
                     TrailSafetyMs = _rb1Pc.Checked ? 70 : 85,
+                    OnlyWhenLive = _chkOnlyWhenLive.Checked,
+                    IncludeRecordingInLive = true,
                     StartWithWindows = _chkAutoStart.Checked,
                     StartMinimizedToTray = _chkStartToTray.Checked
                 };
@@ -545,7 +541,7 @@ public sealed class SetupWizardForm : Form
                 $"Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue | Remove-NetFirewallRule; " +
                 $"New-NetFirewallRule -DisplayName $n -Direction Inbound -Action Allow -Protocol UDP -LocalPort {udpPort} -RemoteAddress {ipArrayExpr} -Profile Private,Domain | Out-Null";
 
-            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"), $"-NoProfile -Command \"{psCmd}\"")
+            var psi = new ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -Command \"{psCmd}\"")
             {
                 UseShellExecute = true,
                 Verb = "runas",

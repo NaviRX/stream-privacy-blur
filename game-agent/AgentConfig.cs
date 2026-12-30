@@ -1,6 +1,4 @@
 using System.IO;
-using System.Net;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -8,22 +6,24 @@ namespace StreamPrivacyBlur.Agent;
 
 public sealed class AgentConfig
 {
-    public string Mode { get; set; } = "SinglePc"; // "SinglePc" | "DualPc"
-    public string StreamPcHost { get; set; } = "127.0.0.1";
+    public string Mode { get; set; } = "DualPc"; // "SinglePc" | "DualPc"
+    public string StreamPcHost { get; set; } = "192.168.0.33";
     public int StreamPcPort { get; set; } = 19847;
     public string SecretToken { get; set; } = "";
     public int LocalBridgePort { get; set; } = 19848;
     public string CaptureMonitor { get; set; } = "auto";
 
-    // Timing synchronization (works with or without OBS Render Delay filter)
-    public int VideoDelayMs { get; set; } = 55;
+    // Timing synchronization (OBS Lua auto-detects upstream gpu_delay; agent only compensates capture lag: 1PC=0ms, 2PC capture card=~45ms)
+    public int VideoDelayMs { get; set; } = 0;
     public int LeadSafetyMs { get; set; } = 35;
-    public int TrailSafetyMs { get; set; } = 80;
+    public int TrailSafetyMs { get; set; } = 75;
     public int PollIntervalMs { get; set; } = 15;
     public int? HoldReleaseMs { get; set; }
 
-    // Master ON/OFF & Tray / Startup preferences
+    // Master ON/OFF, Broadcast-only auto mode & Tray / Startup preferences
     public bool Enabled { get; set; } = true;
+    public bool OnlyWhenLive { get; set; } = true;
+    public bool IncludeRecordingInLive { get; set; } = true;
     public bool StartMinimizedToTray { get; set; } = true;
     public bool StartWithWindows { get; set; } = true;
 
@@ -48,7 +48,7 @@ public sealed class AgentConfig
 
     // Auto-update settings
     public bool AutoUpdateEnabled { get; set; } = true;
-    public string UpdateManifestUrl { get; set; } = AutoUpdater.ReleaseFeed;
+    public string UpdateManifestUrl { get; set; } = "https://api.github.com/repos/NaviRX/stream-privacy-blur/releases/latest";
 
     public int AddressBarPaddingPx { get; set; } = 12;
     public int WebRectPaddingPx { get; set; } = 14;
@@ -136,11 +136,6 @@ public sealed class AgentConfig
 
     public string EffectiveTargetHost =>
         Mode.Equals("SinglePc", StringComparison.OrdinalIgnoreCase) ? "127.0.0.1" : StreamPcHost;
-
-    public static bool IsPeerAddress(string text) =>
-        IPAddress.TryParse(text, out var ip) &&
-        ip.AddressFamily == AddressFamily.InterNetwork && ip.ToString() == text &&
-        !IPAddress.IsLoopback(ip) && ip.GetAddressBytes()[0] is > 0 and < 224;
 
     public int EffectiveOnsetDelayMs => Math.Max(0, VideoDelayMs - LeadSafetyMs);
     public int EffectiveReleaseDelayMs => Math.Max(40, VideoDelayMs + TrailSafetyMs);
